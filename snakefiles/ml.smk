@@ -3,13 +3,16 @@ from pathlib import Path
 ML_OUT_DIR = OUT_DIR / "ml"
 ML_LOGS_DIR = ML_OUT_DIR / "logs"
 
+# Pivot table of the first feature set in ml_feature_sets, for the PRPS helpers.
+PRIMARY_PIVOT_TABLE = expand(
+    rules.pivot_merged_features_miller.output[0],
+    feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
+)[0]
+
 
 rule prps_ml_preprocessor:
     input:
-        binary_mutation_table = expand(
-            rules.pivot_merged_features_miller.output[0],
-            feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
-        ),
+        binary_mutation_table = PRIMARY_PIVOT_TABLE,
         prps_score_file = rules.prps_runner.output[0],
     output: ML_OUT_DIR / "prps_filtered_table.tsv",
     benchmark: BENCHMARKS_DIR / "prps_ml_preprocessor.tsv",
@@ -24,10 +27,7 @@ rule prps_ml_preprocessor:
 
 rule copy_and_zip_file:
     localrule: True
-    input: expand(
-            rules.pivot_merged_features_miller.output[0],
-            feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
-        ) #TODO:prps_ml_preprocessor
+    input: PRIMARY_PIVOT_TABLE #TODO:prps_ml_preprocessor
     output: ML_OUT_DIR / "model_binary_mutation_table.tar.gz"
     benchmark: BENCHMARKS_DIR / "copy_and_zip_file.tsv"
     log: ML_LOGS_DIR / "copy_and_zip_file.log"
