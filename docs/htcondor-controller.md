@@ -119,8 +119,18 @@ under `<old-run>/src/.snakemake/incomplete`. The file names are base64-encoded
 output paths (`for m in $(ls <old-run>/src/.snakemake/incomplete); do echo "$m" | base64 -d; echo; done`).
 
 The selected commit's configuration determines input, output, and temporary
-paths. The current configuration reuses `/home/joca00004/out`, so this resumes
-existing results. Use distinct output and temporary paths in a committed config
+paths. One run handles one organism, chosen with `--config species=<name>`; its
+inputs are `<data_dir>/<species>/{genomes,db/<species>.gbff,reference/<species>.fasta}`
+and its outputs go to `<output_root>/<species>` (`/home/joca00004/out2/<species>`).
+`ml_feature_sets` picks the merged feature families (default `snp_gpa`). Give each
+organism its own state directory so two controllers can run at once:
+
+```bash
+ALPAR_STATE_DIR=/home/joca00004/snakemake-state/out2-Escherichia_coli   bash ./run-alpar.sh --commit <sha> ml --config species=Escherichia_coli --latency-wait 120 --keep-going
+ALPAR_STATE_DIR=/home/joca00004/snakemake-state/out2-Acinetobacter_baumannii   bash ./run-alpar.sh --commit <sha> ml --config species=Acinetobacter_baumannii --latency-wait 120 --keep-going
+```
+
+Rerunning the same organism with the same config resumes its existing results. Use distinct output and temporary paths in a committed config
 for an independent experiment. Separate source exports alone do not isolate
 results. Run only one controller against a given output directory, and inspect
 remaining child jobs before restarting after a killed or evicted controller.

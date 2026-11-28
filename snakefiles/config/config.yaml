@@ -2,11 +2,20 @@
 # Files and folders
 # ----------------
 
-input_dir: "/home/joca00004/data/ecoli_real"
-output_dir: "/home/joca00004/out"
+# One organism per run; select it with --config species=<name>. Its files are
+#   <data_dir>/<species>/genomes/<antibiotic>/{Resistant,Susceptible}/*.fna
+#   <data_dir>/<species>/db/<species>.gbff
+#   <data_dir>/<species>/reference/<species>.fasta
+# and its outputs go to <output_root>/<species>.
+species: "Escherichia_coli"
+data_dir: "/home/joca00004/data"
+output_root: "/home/joca00004/out2"
+# Optional overrides of single paths (empty = derived from species).
+input_dir: ""
+output_dir: ""
+gbff_file: ""
+fasta_file: ""
 temp_dir: "/home/joca00004/temp"
-gbff_file: "/home/joca00004/data/db/Escherichia_coli.gbff"
-fasta_file: "/home/joca00004/data/reference/Escherichia_coli.fasta"
 env_dir: ""
 
 # Each rule supplies its own image name and version to this format string.
@@ -16,7 +25,16 @@ container_format: "docker://docker.io/cambouu/alpar-smk-{0}"
 # Parameters
 # ----------------
 
-genus: "ecoli"
+# Prokka genus database name; empty = first part of species (Escherichia, Acinetobacter).
+genus: ""
+# Feature families merged into each named model table: snp (Snippy), gpa (CD-HIT
+# gene presence/absence), panproteome (PanPA bubble log-odds features).
+feature_sets:
+  snp_gpa: [snp, gpa]
+  snp_gpa_panproteome: [snp, gpa, panproteome]
+  gpa_panproteome: [gpa, panproteome]
+# Tables built and models trained; the first one also feeds PRPS and GWAS.
+ml_feature_sets: [snp_gpa]
 gpa_method: "cd-hit"
 # Pangenome clusters are processed in this many fixed shards. Each shard is one
 # multithreaded job per rule that runs its clusters in parallel.

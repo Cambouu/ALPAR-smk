@@ -7,7 +7,11 @@ rule prps_runner:
     group: "prps_runner_batch"
     input:
         phylogeny_tree = rules.mashtree_runner.output[0],
-        feature_matrix = rules.pivot_merged_features_miller.output[0],
+        # PRPS scores the table of the first set in ml_feature_sets.
+        feature_matrix = lambda wc: expand(
+            rules.pivot_merged_features_miller.output[0],
+            feature_set=PRIMARY_FEATURE_SET, antibiotic=wc.antibiotic,
+        ),
     output: PRPS_OUT_DIR / "prps_scores_{antibiotic}.tsv",
     benchmark: BENCHMARKS_DIR / "prps_runner_{antibiotic}.tsv",
     log: PRPS_LOGS_DIR / "prps_runner_{antibiotic}.log",

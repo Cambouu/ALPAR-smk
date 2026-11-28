@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from snakemake.exceptions import WorkflowError
+
 
 # -----------------------
 # Config
@@ -14,10 +16,34 @@ configfile: WORKFLOW_DIR / "snakefiles" / "config" / "config.yaml"
 # Directories and Files
 # -----------------------
 
-IN_DIR = Path(config.get("input_dir"))
-OUT_DIR = Path(config.get("output_dir"))
-GBFF_FILE = Path(config.get("gbff_file"))
-FASTA_FILE = Path(config.get("fasta_file"))
+# One organism per run. Its files follow one layout under data_dir:
+#   <data_dir>/<species>/genomes/<antibiotic>/{Resistant,Susceptible}/*.fna
+#   <data_dir>/<species>/db/<species>.gbff           (Snippy reference, Prokka --proteins)
+#   <data_dir>/<species>/reference/<species>.fasta   (Prokka genus database)
+# and its outputs go to <output_root>/<species>. Select it on the command line:
+#   --config species=Acinetobacter_baumannii
+# input_dir, output_dir, gbff_file and fasta_file override single paths.
+SPECIES = str(config.get("species") or "")
+DATA_DIR = Path(config.get("data_dir") or ".")
+SPECIES_DIR = DATA_DIR / SPECIES
+
+
+def species_path(key: str, default: Path) -> Path:
+    value = config.get(key)
+    return Path(value) if value else default
+
+
+IN_DIR = species_path("input_dir", SPECIES_DIR / "genomes")
+OUT_DIR = species_path("output_dir", Path(config.get("output_root") or ".") / SPECIES)
+GBFF_FILE = species_path("gbff_file", SPECIES_DIR / "db" / f"{SPECIES}.gbff")
+FASTA_FILE = species_path("fasta_file", SPECIES_DIR / "reference" / f"{SPECIES}.fasta")
+
+# The reference files are rule inputs, so Snakemake reports them if missing.
+if not IN_DIR.is_dir():
+    raise WorkflowError(
+        f"{IN_DIR} does not exist. Check species={SPECIES!r} and data_dir={str(DATA_DIR)!r} "
+        "(layout: <data_dir>/<species>/{genomes,db/<species>.gbff,reference/<species>.fasta})."
+    )
 
 SNAKEFILES_DIR = WORKFLOW_DIR / "snakefiles"
 SCRIPTS_DIR = SNAKEFILES_DIR / "scripts"
@@ -50,15 +76,30 @@ container: CONTAINERS.format("python313:1.0.0")
 
 MAX_PYTHON_THREADS = min(workflow.cores, 32)
 
-GENUS = config.get("genus")
+# Prokka genus database name; defaults to the first part of the species name.
+GENUS = config.get("genus") or SPECIES.split("_")[0]
+if not GENUS:
+    raise WorkflowError("Set species (or genus) in the config.")
 RESISTANCE_STATUS_MAPPING = {
     'Resistant': 1,
     'Susceptible': 0,
 }
 ANTIBIOTICS = tuple(antibiotic.name for antibiotic in IN_DIR.iterdir())
 
+# Named feature sets: which families are merged into one model table.
+FEATURE_SETS = {name: list(families) for name, families in config.get("feature_sets", {}).items()}
+# A list in the config file, or "snp_gpa,gpa_panproteome" on the command line.
+_ml_sets = config.get("ml_feature_sets") or ["snp_gpa"]
+ML_FEATURE_SETS = _ml_sets.split(",") if isinstance(_ml_sets, str) else list(_ml_sets)
+for _name in ML_FEATURE_SETS:
+    if _name not in FEATURE_SETS:
+        raise WorkflowError(f"ml_feature_sets: {_name!r} is not defined in feature_sets.")
+# PRPS reads the table of the first set.
+PRIMARY_FEATURE_SET = ML_FEATURE_SETS[0]
+
 wildcard_constraints:
-    antibiotic="(?:" + "|".join(re.escape(name) for name in ANTIBIOTICS) + ")"
+    antibiotic="(?:" + "|".join(re.escape(name) for name in ANTIBIOTICS) + ")",
+    feature_set="(?:" + "|".join(re.escape(name) for name in FEATURE_SETS) + ")",
 
 # -----------------------
 # Auxiliary snakefiles

@@ -6,7 +6,10 @@ ML_LOGS_DIR = ML_OUT_DIR / "logs"
 
 rule prps_ml_preprocessor:
     input:
-        binary_mutation_table = rules.pivot_merged_features_miller.output[0],
+        binary_mutation_table = expand(
+            rules.pivot_merged_features_miller.output[0],
+            feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
+        ),
         prps_score_file = rules.prps_runner.output[0],
     output: ML_OUT_DIR / "prps_filtered_table.tsv",
     benchmark: BENCHMARKS_DIR / "prps_ml_preprocessor.tsv",
@@ -21,7 +24,10 @@ rule prps_ml_preprocessor:
 
 rule copy_and_zip_file:
     localrule: True
-    input: rules.pivot_merged_features_miller.output[0] #TODO:prps_ml_preprocessor
+    input: expand(
+            rules.pivot_merged_features_miller.output[0],
+            feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
+        ) #TODO:prps_ml_preprocessor
     output: ML_OUT_DIR / "model_binary_mutation_table.tar.gz"
     benchmark: BENCHMARKS_DIR / "copy_and_zip_file.tsv"
     log: ML_LOGS_DIR / "copy_and_zip_file.log"
@@ -37,15 +43,15 @@ rule combined_ml:
         binary_mutation_table = rules.pivot_merged_features_miller.output[0],
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
         # combined_ml.py validates train/test as single paths, not lists.
-        train = lambda wildcards: expand(rules.split_train_test.output, split_category=["train"], **wildcards)[0],
-        test = lambda wildcards: expand(rules.split_train_test.output, split_category=["test"], **wildcards)[0],
+        train = lambda wildcards: expand(rules.split_train_test.output, split_category=["train"], antibiotic=wildcards.antibiotic)[0],
+        test = lambda wildcards: expand(rules.split_train_test.output, split_category=["test"], antibiotic=wildcards.antibiotic)[0],
     output:
-        best_params = ML_OUT_DIR / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_best_params.txt",
-        model_file  = ML_OUT_DIR / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_model.sav",
-        result      = ML_OUT_DIR / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_Result.txt",
-        fia         = ML_OUT_DIR / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}.txt",
-    benchmark: BENCHMARKS_DIR / "combined_ml_{antibiotic}_seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}.tsv"
-    log: ML_LOGS_DIR / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}.log"
+        best_params = ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_best_params.txt",
+        model_file  = ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_model.sav",
+        result      = ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_Result.txt",
+        fia         = ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}.txt",
+    benchmark: BENCHMARKS_DIR / "combined_ml_{feature_set}_{antibiotic}_seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}.tsv"
+    log: ML_LOGS_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}.log"
     params:
         feature_importance_analysis = True,
         save_model = True,
@@ -72,6 +78,7 @@ rule ml:
         expand(
             rules.combined_ml.output,
             antibiotic=ANTIBIOTICS,
+            feature_set=ML_FEATURE_SETS,
             random_seed=[42],
             test_size=[0.2],
             resampling_strategy=["cv"],
