@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from snakemake.api import SnakemakeApi
-from snakemake.io import Wildcards
+from snakemake.iocontainers import Wildcards
 from snakemake.settings.types import ConfigSettings, ResourceSettings
 
 REPO = Path(__file__).resolve().parents[1]

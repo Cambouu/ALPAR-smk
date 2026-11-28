@@ -124,7 +124,7 @@ class WorkflowContainersTest(unittest.TestCase):
                     )
 
     def test_datasail_tolerances_output_check_and_job_group(self):
-        for overrides, expected in (({}, (0.2, 0.2)), (
+        for overrides, expected in (({}, (0.1, 0.2)), (
             {"datasail_delta": 0.3, "datasail_epsilon": 0.15}, (0.3, 0.15)
         )):
             with self.subTest(overrides=overrides), self.workflow(**overrides) as workflow:
