@@ -256,11 +256,13 @@ class WorkflowContainersTest(unittest.TestCase):
                 set(groups.values()),
             )
             # combined_ml runs one antibiotic per job so each gets its own memory.
-            self.assertEqual(profile["group-components"]["combined_ml_batch"], 1)
+            single_job_groups = {"combined_ml_batch", "combined_ml_stratified_batch"}
+            for group in single_job_groups:
+                self.assertEqual(profile["group-components"][group], 1)
             self.assertTrue(all(
                 components == 2000
                 for group, components in profile["group-components"].items()
-                if group != "combined_ml_batch"
+                if group not in single_job_groups
             ))
             for rule in workflow.rules:
                 if rule.name not in wildcard_rules:
