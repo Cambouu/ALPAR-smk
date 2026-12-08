@@ -93,8 +93,9 @@ rule datasail_runner:
 
 # Stratified random split (config split_methods: stratified): every strain with a
 # 0/1 label, stratified by the label, as the supervisor's holdout split.
+# A cluster job: the controller image has no scikit-learn.
 rule stratified_split_runner:
-    localrule: True
+    group: "stratified_split_runner_batch"
     input:
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
     output: ensure(OUT_DIR / "stratified" / "{antibiotic}" / "splits.tsv", non_empty=True),

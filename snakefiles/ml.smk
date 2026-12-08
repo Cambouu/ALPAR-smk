@@ -77,6 +77,7 @@ STRATIFIED_ML_OUT_DIR = ML_OUT_DIR / "stratified"
 ML_RUN_NAME = "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}"
 
 use rule combined_ml as combined_ml_stratified with:
+    group: "combined_ml_stratified_batch"
     input:
         binary_mutation_table = rules.pivot_merged_features_miller.output[0],
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
