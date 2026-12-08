@@ -91,12 +91,38 @@ rule datasail_runner:
     script:
         SCRIPTS_DIR / "datasail_runner.py"
 
+# Stratified random split (config split_methods: stratified): every strain with a
+# 0/1 label, stratified by the label, as the supervisor's holdout split.
+rule stratified_split_runner:
+    localrule: True
+    input:
+        phenotype_table = rules.phenotype_dataframe_creator.output[0],
+    output: ensure(OUT_DIR / "stratified" / "{antibiotic}" / "splits.tsv", non_empty=True),
+    log: OUT_DIR / "stratified" / "logs" / "stratified_split_runner_{antibiotic}.log",
+    benchmark: BENCHMARKS_DIR / "stratified_split_runner_{antibiotic}.tsv",
+    conda: ENVS_DIR.format("ml"),
+    container: CONTAINERS.format("ml:1.0.0")
+    params:
+        test_size = config.get("split_test_size", 0.2),
+        seed = config.get("split_seed", 42),
+    threads: 1,
+    script:
+        SCRIPTS_DIR / "stratified_split.py"
+
+
+# Both methods write "<strain>	<train|test>"; their train/test lists go to
+# OUT_DIR/<method>/<antibiotic>/ (datasail keeps its original paths).
+SPLIT_TABLES = {
+    "datasail": lambda: rules.datasail_runner.output[0],
+    "stratified": lambda: rules.stratified_split_runner.output[0],
+}
+
 rule split_train_test:
     localrule: True
-    input: rules.datasail_runner.output,
-    output: DATASAIL_OUT_DIR / "{antibiotic}" / "{split_category}.txt",
-    log: DATASAIL_LOGS_DIR / "split_train_test_{antibiotic}_{split_category}.log",
-    benchmark: BENCHMARKS_DIR / "split_train_test_{antibiotic}_{split_category}.tsv",
+    input: lambda wc: expand(SPLIT_TABLES[wc.split_method](), antibiotic=wc.antibiotic),
+    output: OUT_DIR / "{split_method}" / "{antibiotic}" / "{split_category}.txt",
+    log: OUT_DIR / "{split_method}" / "logs" / "split_train_test_{antibiotic}_{split_category}.log",
+    benchmark: BENCHMARKS_DIR / "split_train_test_{split_method}_{antibiotic}_{split_category}.tsv",
     threads: 1,
     shell:
         r"""
@@ -107,7 +133,8 @@ rule split_phenotype_dataframe:
     group: "split_phenotype_dataframe_batch"
     input:
         phenotype_dataframe = rules.phenotype_dataframe_creator.output,
-        split_category = rules.split_train_test.output,
+        # The panproteome features are trained on the DataSAIL split only.
+        split_category = expand(rules.split_train_test.output[0], split_method="datasail", allow_missing=True),
     output: DATASAIL_OUT_DIR / "{antibiotic}" / "{split_category}_phenotype_dataframe.tsv",
     log: DATASAIL_LOGS_DIR / "split_phenotype_dataframe_{antibiotic}_{split_category}.log",
     benchmark: BENCHMARKS_DIR / "split_phenotype_dataframe_{antibiotic}_{split_category}.tsv",

@@ -87,6 +87,67 @@ class WorkflowSpeciesTest(unittest.TestCase):
                     pass
             self.assertIn("nope", str(caught.exception))
 
+    def test_ml_target_follows_split_methods(self):
+        with TemporaryDirectory(prefix="alpar-species-tests-") as temp:
+            root = Path(temp)
+            data = self.species_layout(root)
+            out = root / "out2" / SPECIES / "ml"
+            for methods, expected_dirs in (
+                ("datasail", {out / "snp_gpa"}),
+                ("stratified", {out / "stratified" / "snp_gpa"}),
+                ("datasail,stratified", {out / "snp_gpa", out / "stratified" / "snp_gpa"}),
+            ):
+                with self.subTest(methods=methods), self.workflow(
+                    root, species=SPECIES, data_dir=str(data),
+                    output_root=str(root / "out2"), split_methods=methods,
+                ) as workflow:
+                    rule = next(rule for rule in workflow.rules if rule.name == "ml")
+                    results = [Path(path) for path in rule.input if str(path).endswith("_Result.txt")]
+                    self.assertEqual(len(results), 2 * len(expected_dirs))
+                    self.assertEqual({path.parent.parent for path in results}, expected_dirs)
+
+    def test_stratified_split_rejects_panproteome_sets(self):
+        with TemporaryDirectory(prefix="alpar-species-tests-") as temp:
+            root = Path(temp)
+            data = self.species_layout(root)
+            with self.assertRaises(Exception) as caught:
+                with self.workflow(root, species=SPECIES, data_dir=str(data),
+                                   split_methods="stratified",
+                                   ml_feature_sets="snp_gpa_panproteome"):
+                    pass
+            self.assertIn("panproteome", str(caught.exception))
+
+
+class StratifiedSplitScriptTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import sklearn  # noqa: F401
+        except ImportError:
+            self.skipTest("scikit-learn is only in the ml container")
+        import sys
+        sys.path.insert(0, str(REPO / "snakefiles" / "scripts"))
+        import stratified_split
+        self.module = stratified_split
+
+    def test_split_is_stratified_reproducible_and_labelled_only(self):
+        with TemporaryDirectory(prefix="alpar-split-tests-") as temp:
+            table = Path(temp) / "phenotype.tsv"
+            rows = ["checksum\tdrug\tother"]
+            rows += [f"r{i}\t1\t" for i in range(40)]
+            rows += [f"s{i}\t0\t1" for i in range(60)]
+            rows += [f"n{i}\t\t1" for i in range(5)]
+            table.write_text("\n".join(rows) + "\n")
+            labels = self.module.load_labels(table, "drug")
+            self.assertEqual(len(labels), 100)
+            train, test = self.module.stratified_split(labels, 0.2, 42)
+            self.assertEqual((len(train), len(test)), (80, 20))
+            self.assertEqual(sum(labels[s] for s in test), 8)
+            self.assertEqual(self.module.stratified_split(labels, 0.2, 42), (train, test))
+            output = Path(temp) / "splits.tsv"
+            self.module.write_splits(train, test, output)
+            lines = output.read_text().splitlines()
+            self.assertEqual(sum(line.endswith("\ttest") for line in lines), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

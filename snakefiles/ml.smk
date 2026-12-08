@@ -43,8 +43,8 @@ rule combined_ml:
         binary_mutation_table = rules.pivot_merged_features_miller.output[0],
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
         # combined_ml.py validates train/test as single paths, not lists.
-        train = lambda wildcards: expand(rules.split_train_test.output, split_category=["train"], antibiotic=wildcards.antibiotic)[0],
-        test = lambda wildcards: expand(rules.split_train_test.output, split_category=["test"], antibiotic=wildcards.antibiotic)[0],
+        train = lambda wildcards: expand(rules.split_train_test.output, split_method="datasail", split_category=["train"], antibiotic=wildcards.antibiotic)[0],
+        test = lambda wildcards: expand(rules.split_train_test.output, split_method="datasail", split_category=["test"], antibiotic=wildcards.antibiotic)[0],
     output:
         best_params = ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_best_params.txt",
         model_file  = ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}_model.sav",
@@ -72,17 +72,43 @@ rule combined_ml:
     script:
         SCRIPTS_DIR / "combined_ml.py"
 
+# The same models on the stratified split, in ml/stratified/<set>/<antibiotic>/.
+STRATIFIED_ML_OUT_DIR = ML_OUT_DIR / "stratified"
+ML_RUN_NAME = "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}"
+
+use rule combined_ml as combined_ml_stratified with:
+    input:
+        binary_mutation_table = rules.pivot_merged_features_miller.output[0],
+        phenotype_table = rules.phenotype_dataframe_creator.output[0],
+        train = lambda wildcards: expand(rules.split_train_test.output, split_method="stratified", split_category=["train"], antibiotic=wildcards.antibiotic)[0],
+        test = lambda wildcards: expand(rules.split_train_test.output, split_method="stratified", split_category=["test"], antibiotic=wildcards.antibiotic)[0],
+    output:
+        best_params = STRATIFIED_ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / f"{ML_RUN_NAME}_best_params.txt",
+        model_file  = STRATIFIED_ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / f"{ML_RUN_NAME}_model.sav",
+        result      = STRATIFIED_ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / f"{ML_RUN_NAME}_Result.txt",
+        fia         = STRATIFIED_ML_OUT_DIR / "{feature_set}" / "{antibiotic}" / f"{ML_RUN_NAME}.txt",
+    benchmark: BENCHMARKS_DIR / f"combined_ml_stratified_{{feature_set}}_{{antibiotic}}_{ML_RUN_NAME}.tsv"
+    log: ML_LOGS_DIR / "stratified" / "{feature_set}" / "{antibiotic}" / f"{ML_RUN_NAME}.log"
+
+ML_RULE_OUTPUTS = {
+    "datasail": lambda: rules.combined_ml.output,
+    "stratified": lambda: rules.combined_ml_stratified.output,
+}
+
 rule ml:
     localrule: True
     input:
-        expand(
-            rules.combined_ml.output,
-            antibiotic=ANTIBIOTICS,
-            feature_set=ML_FEATURE_SETS,
-            random_seed=[42],
-            test_size=[0.2],
-            resampling_strategy=["cv"],
-            model_type=["xgb"],
-            feature_importance_analysis_strategy=["gini"] # perm_importance
-        )
+        [
+            expand(
+                ML_RULE_OUTPUTS[method](),
+                antibiotic=ANTIBIOTICS,
+                feature_set=ML_FEATURE_SETS,
+                random_seed=[42],
+                test_size=[0.2],
+                resampling_strategy=["cv"],
+                model_type=["xgb"],
+                feature_importance_analysis_strategy=["gini"] # perm_importance
+            )
+            for method in SPLIT_METHODS
+        ]
     output: touch(OUT_DIR / "flags" / "ml_runner.done")

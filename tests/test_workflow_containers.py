@@ -54,7 +54,9 @@ EXPECTED_ENVIRONMENTS = {
     "pyseer_gwas_graph_creator": "gwas",
     "decision_tree_input_creator": "gwas",
     "prps_ml_preprocessor": "python313",
-    "combined_ml": "ml"
+    "combined_ml": "ml",
+    "combined_ml_stratified": "ml",
+    "stratified_split_runner": "ml",
 }
 
 
@@ -135,7 +137,7 @@ class WorkflowContainersTest(unittest.TestCase):
 
     def test_general_purpose_container_is_inherited(self):
         with self.workflow() as workflow:
-            self.assertEqual(len(workflow.rules), 66)
+            self.assertEqual(len(workflow.rules), 68)
             for rule in workflow.rules:
                 if not rule.conda_env:
                     self.assertEqual(
