@@ -27,6 +27,7 @@ with suppress(ImportError):
     from snakemake.script import snakemake
 
 from scripts._commons import force_new_file
+from scripts.feature_cells import cell_value, empty_is_missing
 
 class SnakemakeHandler(BaseModel):
     # Input paths
@@ -222,21 +223,34 @@ def main(handler: SnakemakeHandler):
     # Rows are split on '\n' and cells on tabs only. Some upstream tables had
     # CRLF line endings, leaving '\r' inside cells; csv.reader and text-mode line
     # iteration treat that as a row break. float() ignores the '\r'.
+    # Empty cells are 0 (SNP and GPA list present features only), except in
+    # panproteome log-odds columns, where they are missing values (NaN): the
+    # strain lacks the gene or matched no scored path (feature_cells.py).
+    # XGBoost treats NaN as missing; other model types get 0 there as before.
+    keep_missing = model_type == "xgb"
     with open(binary_mutation_table, 'rb') as file:
         n_strains = sum(1 for _ in file) - 1
     with open(binary_mutation_table, 'r', newline='\n') as file:
         headers = next(file).rstrip('\r\n').split('\t')
         feature_names = headers[1:]
+        zero_fill = np.fromiter(
+            (not (keep_missing and empty_is_missing(name)) for name in feature_names),
+            dtype=bool, count=len(feature_names),
+        )
         genotype_matrix = np.zeros((n_strains, len(feature_names)), dtype=np.float32)
         genotype_data = {}
+        missing_cells = 0
         for row_index, line in enumerate(file):
             rows = line.rstrip('\n').split('\t')
             genotype_data[rows[0]] = row_index
-            genotype_matrix[row_index] = np.fromiter(
-                map(_float_with_default, rows[1:]), dtype=np.float32, count=len(feature_names)
-            )
+            values = np.fromiter(map(cell_value, rows[1:]), dtype=np.float32, count=len(feature_names))
+            empty = np.isnan(values)
+            values[empty & zero_fill] = 0.0
+            missing_cells += int(np.count_nonzero(empty & ~zero_fill))
+            genotype_matrix[row_index] = values
     logger.info(
-        f"Loaded genotype table with {len(genotype_data)} strains and {len(feature_names)} features"
+        f"Loaded genotype table with {len(genotype_data)} strains and {len(feature_names)} features; "
+        f"{int(np.count_nonzero(~zero_fill))} columns keep empty cells as missing ({missing_cells} cells)"
     )
 
     # Load phenotype data
