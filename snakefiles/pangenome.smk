@@ -60,7 +60,8 @@ rule cluster_fasta_splits:
     group: "cluster_fasta_splits_batch"
     input:
         cluster_store = rules.split_cluster_fasta.output[0],
-        split_table = lambda wc: expand(SPLIT_TABLES[wc.split_method](), antibiotic=wc.antibiotic),
+        # A single path: the script validates it as one file.
+        split_table = lambda wc: expand(SPLIT_TABLES[wc.split_method](), antibiotic=wc.antibiotic)[0],
     output: directory(SPLIT_PANGENOME_DIR / "cluster_sequences" / "{split_category}"),
     log: SPLIT_PANGENOME_LOGS_DIR / "cluster_fasta_splits_{split_category}.log",
     benchmark: BENCHMARKS_DIR / f"cluster_fasta_splits_{SPLIT_BENCHMARK}_{{split_category}}.tsv",
