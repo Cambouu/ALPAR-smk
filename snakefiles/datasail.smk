@@ -130,15 +130,17 @@ rule split_train_test:
         grep -P '\t{wildcards.split_category}$' {input} | cut -f1 > {output} 2>> {log}
         """
 
+# Phenotypes of one split's training or test strains (the panproteome features
+# use the training labels). The strain list comes from the split's SPLIT_TABLES
+# entry through split_train_test; DataSAIL keeps its original paths.
 rule split_phenotype_dataframe:
     group: "split_phenotype_dataframe_batch"
     input:
         phenotype_dataframe = rules.phenotype_dataframe_creator.output,
-        # The panproteome features are trained on the DataSAIL split only.
-        split_category = expand(rules.split_train_test.output[0], split_method="datasail", allow_missing=True),
-    output: DATASAIL_OUT_DIR / "{antibiotic}" / "{split_category}_phenotype_dataframe.tsv",
-    log: DATASAIL_LOGS_DIR / "split_phenotype_dataframe_{antibiotic}_{split_category}.log",
-    benchmark: BENCHMARKS_DIR / "split_phenotype_dataframe_{antibiotic}_{split_category}.tsv",
+        split_category = rules.split_train_test.output[0],
+    output: OUT_DIR / "{split_method}" / "{antibiotic}" / "{split_category}_phenotype_dataframe.tsv",
+    log: OUT_DIR / "{split_method}" / "logs" / "split_phenotype_dataframe_{antibiotic}_{split_category}.log",
+    benchmark: BENCHMARKS_DIR / "split_phenotype_dataframe_{split_method}_{antibiotic}_{split_category}.tsv",
     conda: ENVS_DIR.format("miller"),
     container: CONTAINERS.format("miller:1.0.0")
     threads: 1,

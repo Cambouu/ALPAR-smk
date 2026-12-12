@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 FEATURE_TABLE_OUT_DIR = OUT_DIR / "feature_table"
@@ -14,6 +15,10 @@ FEATURE_FAMILY_TABLES = {
         rules.merge_bubble_features_test.output[0],
     ],
 }
+# Families fitted on the training labels of one split. A set with one of them
+# gets a table per split method (feature_table/<set>/<split_method>/); the
+# other sets keep one table for all splits (feature_table/<set>/).
+SPLIT_FAMILIES = {"panproteome"}
 
 for _set, _families in FEATURE_SETS.items():
     for _family in _families:
@@ -23,12 +28,24 @@ for _set, _families in FEATURE_SETS.items():
                 f"(known: {', '.join(FEATURE_FAMILY_TABLES)})."
             )
 
+SPLIT_FEATURE_SETS = tuple(name for name, families in FEATURE_SETS.items() if SPLIT_FAMILIES & set(families))
+SHARED_FEATURE_SETS = tuple(name for name in FEATURE_SETS if name not in SPLIT_FEATURE_SETS)
+
+
+def feature_set_pattern(names) -> str:
+    # "(?!)" never matches, so a rule without sets matches no file.
+    return "(?:" + "|".join(re.escape(name) for name in names) + ")" if names else "(?!)"
+
 
 def feature_set_tables(wildcards) -> list[str]:
+    split_method = getattr(wildcards, "split_method", None)
     tables = []
     for family in FEATURE_SETS[wildcards.feature_set]:
         for table in FEATURE_FAMILY_TABLES[family]():
-            tables.extend(expand(table, antibiotic=wildcards.antibiotic))
+            if family in SPLIT_FAMILIES:
+                tables.extend(expand(table, antibiotic=wildcards.antibiotic, split_method=split_method))
+            else:
+                tables.extend(expand(table, antibiotic=wildcards.antibiotic))
     return tables
 
 
@@ -36,6 +53,20 @@ rule merge_features:
     localrule: True
     input: feature_set_tables,
     output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "merged_table_{antibiotic}.tsv",
+    wildcard_constraints:
+        feature_set = feature_set_pattern(SHARED_FEATURE_SETS),
+    threads: 1,
+    shell:
+        r"""
+        cat {input} > {output}
+        """
+
+rule merge_split_features:
+    localrule: True
+    input: feature_set_tables,
+    output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "{split_method}" / "merged_table_{antibiotic}.tsv",
+    wildcard_constraints:
+        feature_set = feature_set_pattern(SPLIT_FEATURE_SETS),
     threads: 1,
     shell:
         r"""
@@ -64,8 +95,33 @@ rule pivot_merged_features_miller:
             1 2 hash '' 2> {log:q}
         """
 
+use rule pivot_merged_features_miller as pivot_split_features_miller with:
+    group: "pivot_split_features_miller_batch"
+    input: rules.merge_split_features.output,
+    output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "{split_method}" / "merged_table_pivot_{antibiotic}.tsv",
+    log: FEATURE_TABLES_LOGS_DIR / "pivot_split_features_miller_{feature_set}_{split_method}_{antibiotic}.log",
+    benchmark: BENCHMARKS_DIR / "pivot_split_features_miller_{feature_set}_{split_method}_{antibiotic}.tsv",
+
+
+def model_table(feature_set: str, split_method: str) -> str:
+    """Pivot table that models of feature_set on split_method read ({antibiotic} left open)."""
+    if feature_set in SPLIT_FEATURE_SETS:
+        return expand(
+            rules.pivot_split_features_miller.output[0],
+            feature_set=feature_set, split_method=split_method, allow_missing=True,
+        )[0]
+    return expand(
+        rules.pivot_merged_features_miller.output[0], feature_set=feature_set, allow_missing=True,
+    )[0]
+
+
 rule feature_table:
     localrule: True
     input:
-        expand(rules.pivot_merged_features_miller.output, antibiotic = ANTIBIOTICS, feature_set = ML_FEATURE_SETS)
+        sorted({
+            table
+            for feature_set in ML_FEATURE_SETS
+            for split_method in SPLIT_METHODS
+            for table in expand(model_table(feature_set, split_method), antibiotic=ANTIBIOTICS)
+        })
     output: touch(OUT_DIR / "flags" / "feature_table.done")

@@ -44,6 +44,7 @@ EXPECTED_ENVIRONMENTS = {
     "panpa_align": "panpa-vcf",
     "gaf_lor_features": "python313",
     "pivot_merged_features_miller": "miller",
+    "pivot_split_features_miller": "miller",
     "prps_runner": "prps",
     "pyseer_genotype_matrix_creator": "miller",
     "pyseer_phenotype_file_creator": "miller",
@@ -103,7 +104,7 @@ class WorkflowContainersTest(unittest.TestCase):
             rules = {rule.name: rule for rule in workflow.rules}
             env_rules = {name for name, rule in rules.items() if rule.conda_env}
             self.assertEqual(env_rules, set(EXPECTED_ENVIRONMENTS))
-            self.assertEqual(len(env_rules), 42)
+            self.assertEqual(len(env_rules), 43)
             for name, key in EXPECTED_ENVIRONMENTS.items():
                 with self.subTest(rule=name):
                     self.assertEqual(

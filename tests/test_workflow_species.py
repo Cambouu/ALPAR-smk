@@ -64,17 +64,22 @@ class WorkflowSpeciesTest(unittest.TestCase):
             with self.workflow(root, species=SPECIES, data_dir=str(data),
                                output_root=str(root / "out2")) as workflow:
                 tables = workflow.globals["feature_set_tables"]
+                pangenome = root / "out2" / SPECIES / "pangenome"
 
-                def families(name):
-                    wildcards = Wildcards(fromdict={"feature_set": name, "antibiotic": "ciprofloxacin"})
-                    return [Path(path).name for path in tables(wildcards)]
+                def families(name, **split):
+                    wildcards = Wildcards(fromdict={"feature_set": name, "antibiotic": "ciprofloxacin", **split})
+                    return [Path(path) for path in tables(wildcards)]
 
                 snp_gpa = families("snp_gpa")
                 self.assertEqual(len(snp_gpa), 2)
-                self.assertFalse(any("bubble" in name for name in snp_gpa))
-                with_panproteome = families("snp_gpa_panproteome")
-                self.assertIn("bubble_features_ciprofloxacin.tsv", with_panproteome)
-                self.assertIn("bubble_features_test_ciprofloxacin.tsv", with_panproteome)
+                self.assertFalse(any("bubble" in path.name for path in snp_gpa))
+                for method in ("datasail", "stratified"):
+                    with_panproteome = families("snp_gpa_panproteome", split_method=method)
+                    self.assertEqual(with_panproteome[:2], snp_gpa)
+                    self.assertEqual(with_panproteome[2:], [
+                        pangenome / method / "ciprofloxacin" / "bubble_features_train.tsv",
+                        pangenome / method / "ciprofloxacin" / "bubble_features_test.tsv",
+                    ])
                 self.assertEqual(workflow.globals["ML_FEATURE_SETS"], ["snp_gpa"])
 
     def test_unknown_ml_feature_set_is_rejected(self):
@@ -106,16 +111,40 @@ class WorkflowSpeciesTest(unittest.TestCase):
                     self.assertEqual(len(results), 2 * len(expected_dirs))
                     self.assertEqual({path.parent.parent for path in results}, expected_dirs)
 
-    def test_stratified_split_rejects_panproteome_sets(self):
+    def test_panproteome_sets_get_one_table_per_split(self):
+        # Panproteome features are fitted on each split's training strains, so
+        # such a set has a table per split method; snp_gpa keeps one table.
         with TemporaryDirectory(prefix="alpar-species-tests-") as temp:
             root = Path(temp)
             data = self.species_layout(root)
-            with self.assertRaises(Exception) as caught:
-                with self.workflow(root, species=SPECIES, data_dir=str(data),
-                                   split_methods="stratified",
-                                   ml_feature_sets="snp_gpa_panproteome"):
-                    pass
-            self.assertIn("panproteome", str(caught.exception))
+            with self.workflow(root, species=SPECIES, data_dir=str(data),
+                               output_root=str(root / "out2"),
+                               split_methods="datasail,stratified",
+                               ml_feature_sets="snp_gpa,snp_gpa_panproteome") as workflow:
+                model_table = workflow.globals["model_table"]
+                tables = root / "out2" / SPECIES / "feature_table"
+                pivot = "merged_table_pivot_{antibiotic}.tsv"
+                for method in ("datasail", "stratified"):
+                    self.assertEqual(Path(model_table("snp_gpa", method)), tables / "snp_gpa" / pivot)
+                    self.assertEqual(
+                        Path(model_table("snp_gpa_panproteome", method)),
+                        tables / "snp_gpa_panproteome" / method / pivot,
+                    )
+                rules = {rule.name: rule for rule in workflow.rules}
+                self.assertEqual(len(rules["feature_table"].input), 2 + 2 * 2)
+                results = [Path(path) for path in rules["ml"].input if str(path).endswith("_Result.txt")]
+                out = root / "out2" / SPECIES / "ml"
+                self.assertEqual({path.parent.parent for path in results}, {
+                    out / "snp_gpa", out / "snp_gpa_panproteome",
+                    out / "stratified" / "snp_gpa", out / "stratified" / "snp_gpa_panproteome",
+                })
+                graphs = {Path(path).relative_to(root / "out2" / SPECIES / "pangenome").parts[:2]
+                          for path in rules["pangenome"].input}
+                self.assertEqual(graphs, {
+                    (method, antibiotic)
+                    for method in ("datasail", "stratified")
+                    for antibiotic in ("ampicillin_sulbactam", "ciprofloxacin")
+                })
 
 
 class StratifiedSplitScriptTest(unittest.TestCase):

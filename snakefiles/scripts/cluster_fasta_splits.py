@@ -24,8 +24,8 @@ class ClusterFastaSplitHandler(BaseModel):
     cluster_store: DirectoryPath = Field(
         description="Directory containing one FASTA per CD-HIT cluster."
     )
-    datasail_splits: FilePath = Field(
-        description="DataSAIL checksum/split table."
+    split_table: FilePath = Field(
+        description="Split table of one split method: '<checksum>\\t<train|test>' rows."
     )
     output_dir: Path
     log_file: Annotated[Path, BeforeValidator(force_new_file)]
@@ -49,7 +49,7 @@ def load_split_checksums(
                 checksum, category = line.rsplit("\t", maxsplit=1)
             except ValueError as error:
                 raise ValueError(
-                    f"Invalid DataSAIL row {line_number}: expected "
+                    f"Invalid split table row {line_number}: expected "
                     "'<checksum>\\t<split_category>'."
                 ) from error
 
@@ -88,7 +88,7 @@ def cluster_fasta_splits(
     handler: ClusterFastaSplitHandler,
 ) -> None:
     split_checksums = load_split_checksums(
-        handler.datasail_splits,
+        handler.split_table,
         handler.split_category,
     )
 
@@ -126,7 +126,7 @@ def cluster_fasta_splits(
 if __name__ == "__main__":
     handler = ClusterFastaSplitHandler(
         cluster_store=snakemake.input["cluster_store"],
-        datasail_splits=snakemake.input["datasail_splits"],
+        split_table=snakemake.input["split_table"],
         output_dir=snakemake.output[0],
         log_file=snakemake.log[0],
         split_category=snakemake.wildcards["split_category"],

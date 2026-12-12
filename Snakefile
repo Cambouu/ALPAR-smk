@@ -105,15 +105,8 @@ SPLIT_METHODS = _splits.split(",") if isinstance(_splits, str) else list(_splits
 for _method in SPLIT_METHODS:
     if _method not in SPLIT_METHOD_NAMES:
         raise WorkflowError(f"split_methods: {_method!r} is not one of {', '.join(SPLIT_METHOD_NAMES)}.")
-# The panproteome log-odds features are fitted on the DataSAIL training strains,
-# so with another split they would see the labels of test strains.
-if any(method != "datasail" for method in SPLIT_METHODS):
-    for _name in ML_FEATURE_SETS:
-        if "panproteome" in FEATURE_SETS[_name]:
-            raise WorkflowError(
-                f"ml_feature_sets: {_name!r} uses panproteome features, which are fitted on the "
-                "DataSAIL split; train it with split_methods=datasail only."
-            )
+# Panproteome graphs and log-odds features are built per split method from its
+# training strains (pangenome.smk), so every split method can use them.
 
 wildcard_constraints:
     antibiotic="(?:" + "|".join(re.escape(name) for name in ANTIBIOTICS) + ")",

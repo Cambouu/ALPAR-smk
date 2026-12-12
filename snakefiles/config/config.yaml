@@ -38,14 +38,16 @@ ml_feature_sets: [snp_gpa]
 # Train/test split of the models: datasail (cluster split; results in ml/<set>/)
 # and/or stratified (random, stratified by label as the supervisor's holdout;
 # results in ml/stratified/<set>/). On the CLI a comma list. Panproteome
-# features are fitted on the DataSAIL split, so sets with them need datasail.
+# graphs and features are built per split method from its training strains.
 split_methods: [datasail]
 split_test_size: 0.2
 split_seed: 42
 gpa_method: "cd-hit"
-# Pangenome clusters are processed in this many fixed shards. Each shard is one
-# multithreaded job per rule that runs its clusters in parallel.
-pangenome_shards: 8
+# Pangenome clusters are processed in this many fixed shards per split method
+# and antibiotic. Each shard is one multithreaded job per rule that runs its
+# clusters in parallel (2 antibiotics x 2 split methods x 2 shards = 8 jobs per
+# rule; 8 shards over all strains took about 2 min per job).
+pangenome_shards: 2
 # Memory budget (MB) for combined_ml, split equally between antibiotics. The
 # 1,868 x 1.12M float32 feature matrix is 8.4 GB; with split copies and XGBoost's
 # DMatrix each job needs well over 64 GB (ampicillin alone used 47 GB).

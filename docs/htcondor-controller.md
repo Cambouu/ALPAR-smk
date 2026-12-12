@@ -75,8 +75,10 @@ immediately, enter the running job with `condor_ssh_to_job <job-id>` and send
 `SIGUSR1` to its Snakemake Python process. The signal prints a stack without
 terminating Snakemake.
 
-Pangenome clusters are processed in `pangenome_shards` fixed shards (config,
-default 8), with no checkpoint. Each shard rule runs as one HTCondor job with
+Pangenome clusters are processed in `pangenome_shards` fixed shards per split
+method and antibiotic (config, default 2), with no checkpoint: the graphs are
+built from each split's training strains, so every split method and antibiotic
+has its own. Each shard rule runs as one HTCondor job with
 `threads: 32`. `for_each_cluster.sh` processes the shard's clusters 32 at a time
 and fails the shard if any cluster fails; the other clusters still run, and the
 shard log marks each failure with `FAILED: <cluster>`. Per-shard memory in the

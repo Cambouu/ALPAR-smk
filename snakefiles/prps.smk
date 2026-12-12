@@ -3,11 +3,9 @@ from pathlib import Path
 PRPS_OUT_DIR = OUT_DIR / "prps"
 PRPS_LOGS_DIR = PRPS_OUT_DIR / "logs"
 
-# Pivot table of the first feature set in ml_feature_sets ({antibiotic} stays a wildcard).
-PRPS_FEATURE_MATRIX = expand(
-    rules.pivot_merged_features_miller.output[0],
-    feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
-)[0]
+# Pivot table of the first feature set in ml_feature_sets, on the first split
+# method if the set has split-fitted families ({antibiotic} stays a wildcard).
+PRPS_FEATURE_MATRIX = model_table(PRIMARY_FEATURE_SET, SPLIT_METHODS[0])
 
 rule prps_runner:
     group: "prps_runner_batch"

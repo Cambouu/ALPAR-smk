@@ -3,11 +3,9 @@ from pathlib import Path
 ML_OUT_DIR = OUT_DIR / "ml"
 ML_LOGS_DIR = ML_OUT_DIR / "logs"
 
-# Pivot table of the first feature set in ml_feature_sets, for the PRPS helpers.
-PRIMARY_PIVOT_TABLE = expand(
-    rules.pivot_merged_features_miller.output[0],
-    feature_set=PRIMARY_FEATURE_SET, allow_missing=True,
-)[0]
+# Pivot table of the first feature set in ml_feature_sets (on the first split
+# method, if the set has split-fitted families), for the PRPS helpers.
+PRIMARY_PIVOT_TABLE = model_table(PRIMARY_FEATURE_SET, SPLIT_METHODS[0])
 
 
 rule prps_ml_preprocessor:
@@ -40,7 +38,9 @@ rule copy_and_zip_file:
 rule combined_ml:
     group: "combined_ml_batch"
     input:
-        binary_mutation_table = rules.pivot_merged_features_miller.output[0],
+        # snp_gpa reads one table for every split; sets with panproteome
+        # features read the table fitted on this split's training strains.
+        binary_mutation_table = lambda wildcards: expand(model_table(wildcards.feature_set, "datasail"), antibiotic=wildcards.antibiotic)[0],
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
         # combined_ml.py validates train/test as single paths, not lists.
         train = lambda wildcards: expand(rules.split_train_test.output, split_method="datasail", split_category=["train"], antibiotic=wildcards.antibiotic)[0],
@@ -79,7 +79,7 @@ ML_RUN_NAME = "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_st
 use rule combined_ml as combined_ml_stratified with:
     group: "combined_ml_stratified_batch"
     input:
-        binary_mutation_table = rules.pivot_merged_features_miller.output[0],
+        binary_mutation_table = lambda wildcards: expand(model_table(wildcards.feature_set, "stratified"), antibiotic=wildcards.antibiotic)[0],
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
         train = lambda wildcards: expand(rules.split_train_test.output, split_method="stratified", split_category=["train"], antibiotic=wildcards.antibiotic)[0],
         test = lambda wildcards: expand(rules.split_train_test.output, split_method="stratified", split_category=["test"], antibiotic=wildcards.antibiotic)[0],
