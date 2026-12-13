@@ -91,7 +91,7 @@ rule datasail_runner:
     script:
         SCRIPTS_DIR / "datasail_runner.py"
 
-# Stratified random split (config split_methods: stratified): every strain with a
+# Stratified random split (config split_method: stratified): every strain with a
 # 0/1 label, stratified by the label, as the supervisor's holdout split.
 # A cluster job: the controller image has no scikit-learn.
 rule stratified_split_runner:
@@ -157,11 +157,9 @@ rule split_phenotype_dataframe:
         	> {output} 2> {log}        
 	"""
 
+# Stage target of the train/test split: the split tables of the chosen
+# split_method (a stratified run does not run DataSAIL).
 rule datasail:
     localrule: True
-    input:
-        lambda wildcards: expand(
-            rules.datasail_runner.output,
-            antibiotic = ANTIBIOTICS
-        )
+    input: expand(SPLIT_TABLES[SPLIT_METHOD](), antibiotic=ANTIBIOTICS)
     output: touch(OUT_DIR / "flags" / "datasail.done")

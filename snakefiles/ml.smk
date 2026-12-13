@@ -3,9 +3,9 @@ from pathlib import Path
 ML_OUT_DIR = OUT_DIR / "ml"
 ML_LOGS_DIR = ML_OUT_DIR / "logs"
 
-# Pivot table of the first feature set in ml_feature_sets (on the first split
-# method, if the set has split-fitted families), for the PRPS helpers.
-PRIMARY_PIVOT_TABLE = model_table(PRIMARY_FEATURE_SET, SPLIT_METHODS[0])
+# Pivot table of the first feature set in ml_feature_sets (on the split, if the
+# set has split-fitted families), for the PRPS helpers.
+PRIMARY_PIVOT_TABLE = model_table(PRIMARY_FEATURE_SET, SPLIT_METHOD)
 
 
 rule prps_ml_preprocessor:
@@ -82,7 +82,7 @@ rule ml:
     input:
         expand(
             rules.combined_ml.output,
-            split_method=SPLIT_METHODS,
+            split_method=[SPLIT_METHOD],
             antibiotic=ANTIBIOTICS,
             feature_set=ML_FEATURE_SETS,
             random_seed=[42],

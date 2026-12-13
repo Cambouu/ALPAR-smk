@@ -121,7 +121,6 @@ rule feature_table:
         sorted({
             table
             for feature_set in ML_FEATURE_SETS
-            for split_method in SPLIT_METHODS
-            for table in expand(model_table(feature_set, split_method), antibiotic=ANTIBIOTICS)
+            for table in expand(model_table(feature_set, SPLIT_METHOD), antibiotic=ANTIBIOTICS)
         })
     output: touch(OUT_DIR / "flags" / "feature_table.done")

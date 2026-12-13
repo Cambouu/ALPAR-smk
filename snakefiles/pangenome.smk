@@ -335,7 +335,7 @@ rule merge_bubble_features_test:
 rule pangenome:
     localrule: True
     input:
-        bubble_features_train = expand(rules.merge_bubble_features.output, split_method=SPLIT_METHODS, antibiotic=ANTIBIOTICS),
-        panpa_index = expand(rules.panpa_build_index.output, split_method=SPLIT_METHODS, antibiotic=ANTIBIOTICS),
-        bubble_features_test = expand(rules.merge_bubble_features_test.output, split_method=SPLIT_METHODS, antibiotic=ANTIBIOTICS),
+        bubble_features_train = expand(rules.merge_bubble_features.output, split_method=[SPLIT_METHOD], antibiotic=ANTIBIOTICS),
+        panpa_index = expand(rules.panpa_build_index.output, split_method=[SPLIT_METHOD], antibiotic=ANTIBIOTICS),
+        bubble_features_test = expand(rules.merge_bubble_features_test.output, split_method=[SPLIT_METHOD], antibiotic=ANTIBIOTICS),
     output: touch(OUT_DIR / "flags" / "pangenome.done")

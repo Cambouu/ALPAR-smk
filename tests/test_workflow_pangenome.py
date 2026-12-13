@@ -153,7 +153,8 @@ SCRIPTS_DIR = Path({str(scripts)!r})
 ENVS_DIR = {str(REPO / "snakefiles/envs/alpar-smk-{0}.yaml")!r}
 CONTAINERS = "docker://docker.io/cambouu/alpar-smk-{{0}}"
 ANTIBIOTICS = {DRUGS!r}
-SPLIT_METHODS = {tuple(SPLITS)!r}
+# pangenome.smk's own target builds this split; the tests also request the other.
+SPLIT_METHOD = "datasail"
 # More shards than clusters, so one shard is empty.
 config.setdefault("pangenome_shards", 4)
 wildcard_constraints:
