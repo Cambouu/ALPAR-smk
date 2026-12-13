@@ -200,9 +200,16 @@ include: {str(REPO / "snakefiles/pangenome.smk")!r}
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def targets(self):
+        # The pangenome target builds one split (SPLIT_METHOD); the files of
+        # both splits are requested directly.
         return ["pangenome", *[
-            f"out/pangenome/{method}/{drug}/bubble_features_{category}.tsv"
-            for method in SPLITS for drug in DRUGS for category in ("train", "test")
+            path
+            for method in SPLITS for drug in DRUGS
+            for path in (
+                f"out/pangenome/{method}/{drug}/bubble_features_train.tsv",
+                f"out/pangenome/{method}/{drug}/bubble_features_test.tsv",
+                f"out/pangenome/{method}/{drug}/panpa/index.pickle",
+            )
         ]]
 
     def manifests(self, root, method, drug):
