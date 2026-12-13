@@ -98,9 +98,9 @@ class WorkflowSpeciesTest(unittest.TestCase):
             data = self.species_layout(root)
             out = root / "out2" / SPECIES / "ml"
             for methods, expected_dirs in (
-                ("datasail", {out / "snp_gpa"}),
+                ("datasail", {out / "datasail" / "snp_gpa"}),
                 ("stratified", {out / "stratified" / "snp_gpa"}),
-                ("datasail,stratified", {out / "snp_gpa", out / "stratified" / "snp_gpa"}),
+                ("datasail,stratified", {out / "datasail" / "snp_gpa", out / "stratified" / "snp_gpa"}),
             ):
                 with self.subTest(methods=methods), self.workflow(
                     root, species=SPECIES, data_dir=str(data),
@@ -135,9 +135,27 @@ class WorkflowSpeciesTest(unittest.TestCase):
                 results = [Path(path) for path in rules["ml"].input if str(path).endswith("_Result.txt")]
                 out = root / "out2" / SPECIES / "ml"
                 self.assertEqual({path.parent.parent for path in results}, {
-                    out / "snp_gpa", out / "snp_gpa_panproteome",
-                    out / "stratified" / "snp_gpa", out / "stratified" / "snp_gpa_panproteome",
+                    out / method / name
+                    for method in ("datasail", "stratified")
+                    for name in ("snp_gpa", "snp_gpa_panproteome")
                 })
+                # One model rule for both splits: each split's models read that
+                # split's table and train/test lists.
+                ml_inputs = rules["combined_ml"].input
+                for method in ("datasail", "stratified"):
+                    wildcards = Wildcards(fromdict={
+                        "split_method": method, "feature_set": "snp_gpa_panproteome",
+                        "antibiotic": "ciprofloxacin",
+                    })
+                    self.assertEqual(
+                        Path(ml_inputs.binary_mutation_table(wildcards)),
+                        tables / "snp_gpa_panproteome" / method / "merged_table_pivot_ciprofloxacin.tsv",
+                    )
+                    for category in ("train", "test"):
+                        self.assertEqual(
+                            Path(getattr(ml_inputs, category)(wildcards)),
+                            root / "out2" / SPECIES / method / "ciprofloxacin" / f"{category}.txt",
+                        )
                 graphs = {Path(path).relative_to(root / "out2" / SPECIES / "pangenome").parts[:2]
                           for path in rules["pangenome"].input}
                 self.assertEqual(graphs, {

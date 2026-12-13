@@ -56,7 +56,6 @@ EXPECTED_ENVIRONMENTS = {
     "decision_tree_input_creator": "gwas",
     "prps_ml_preprocessor": "python313",
     "combined_ml": "ml",
-    "combined_ml_stratified": "ml",
     "stratified_split_runner": "ml",
 }
 
@@ -257,7 +256,7 @@ class WorkflowContainersTest(unittest.TestCase):
                 set(groups.values()),
             )
             # combined_ml runs one antibiotic per job so each gets its own memory.
-            single_job_groups = {"combined_ml_batch", "combined_ml_stratified_batch"}
+            single_job_groups = {"combined_ml_batch"}
             for group in single_job_groups:
                 self.assertEqual(profile["group-components"][group], 1)
             self.assertTrue(all(
