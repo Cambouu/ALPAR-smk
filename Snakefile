@@ -97,22 +97,16 @@ for _name in ML_FEATURE_SETS:
 # PRPS reads the table of the first set.
 PRIMARY_FEATURE_SET = ML_FEATURE_SETS[0]
 
-# Train/test split of the models, one per run: datasail (cluster split) or
-# stratified (random, stratified by label). Each split writes to its own
-# folders, so the other one can be run later on the same output directory.
-SPLIT_METHOD_NAMES = ("datasail", "stratified")
-if "split_methods" in config:
-    raise WorkflowError("split_methods is replaced by split_method: pick one of datasail, stratified.")
-SPLIT_METHOD = config.get("split_method") or "datasail"
-if SPLIT_METHOD not in SPLIT_METHOD_NAMES:
-    raise WorkflowError(f"split_method: {SPLIT_METHOD!r} is not one of {', '.join(SPLIT_METHOD_NAMES)} (pick one).")
-# Panproteome graphs and log-odds features are built from the split's training
-# strains (pangenome.smk).
+# Accept old DataSAIL command lines, but never silently change a requested split.
+if config.get("split_method", "datasail") != "datasail":
+    raise WorkflowError("Only DataSAIL is supported. Remove split_method to use it.")
+for _key in ("split_methods", "split_seed", "split_test_size"):
+    if _key in config:
+        raise WorkflowError(f"{_key} is obsolete. Remove it to use DataSAIL.")
 
 wildcard_constraints:
     antibiotic="(?:" + "|".join(re.escape(name) for name in ANTIBIOTICS) + ")",
     feature_set="(?:" + "|".join(re.escape(name) for name in FEATURE_SETS) + ")",
-    split_method=SPLIT_METHOD,
     split_category="(?:train|test)",
 
 # -----------------------

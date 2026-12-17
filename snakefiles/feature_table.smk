@@ -15,9 +15,8 @@ FEATURE_FAMILY_TABLES = {
         rules.merge_bubble_features_test.output[0],
     ],
 }
-# Families fitted on the training labels of one split. A set with one of them
-# gets a table per split method (feature_table/<set>/<split_method>/); the
-# other sets keep one table for all splits (feature_table/<set>/).
+# Keep training-dependent tables under <set>/datasail/ and retain the
+# existing <set>/ paths for tables independent of the split.
 SPLIT_FAMILIES = {"panproteome"}
 
 for _set, _families in FEATURE_SETS.items():
@@ -38,15 +37,12 @@ def feature_set_pattern(names) -> str:
 
 
 def feature_set_tables(wildcards) -> list[str]:
-    split_method = getattr(wildcards, "split_method", None)
-    tables = []
-    for family in FEATURE_SETS[wildcards.feature_set]:
-        for table in FEATURE_FAMILY_TABLES[family]():
-            if family in SPLIT_FAMILIES:
-                tables.extend(expand(table, antibiotic=wildcards.antibiotic, split_method=split_method))
-            else:
-                tables.extend(expand(table, antibiotic=wildcards.antibiotic))
-    return tables
+    return [
+        path
+        for family in FEATURE_SETS[wildcards.feature_set]
+        for table in FEATURE_FAMILY_TABLES[family]()
+        for path in expand(table, antibiotic=wildcards.antibiotic)
+    ]
 
 
 rule merge_features:
@@ -64,7 +60,7 @@ rule merge_features:
 rule merge_split_features:
     localrule: True
     input: feature_set_tables,
-    output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "{split_method}" / "merged_table_{antibiotic}.tsv",
+    output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "datasail" / "merged_table_{antibiotic}.tsv",
     wildcard_constraints:
         feature_set = feature_set_pattern(SPLIT_FEATURE_SETS),
     threads: 1,
@@ -98,21 +94,18 @@ rule pivot_merged_features_miller:
 use rule pivot_merged_features_miller as pivot_split_features_miller with:
     group: "pivot_split_features_miller_batch"
     input: rules.merge_split_features.output,
-    output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "{split_method}" / "merged_table_pivot_{antibiotic}.tsv",
-    log: FEATURE_TABLES_LOGS_DIR / "pivot_split_features_miller_{feature_set}_{split_method}_{antibiotic}.log",
-    benchmark: BENCHMARKS_DIR / "pivot_split_features_miller_{feature_set}_{split_method}_{antibiotic}.tsv",
+    output: FEATURE_TABLE_OUT_DIR / "{feature_set}" / "datasail" / "merged_table_pivot_{antibiotic}.tsv",
+    log: FEATURE_TABLES_LOGS_DIR / "pivot_split_features_miller_{feature_set}_datasail_{antibiotic}.log",
+    benchmark: BENCHMARKS_DIR / "pivot_split_features_miller_{feature_set}_datasail_{antibiotic}.tsv",
 
 
-def model_table(feature_set: str, split_method: str) -> str:
-    """Pivot table that models of feature_set on split_method read ({antibiotic} left open)."""
-    if feature_set in SPLIT_FEATURE_SETS:
-        return expand(
-            rules.pivot_split_features_miller.output[0],
-            feature_set=feature_set, split_method=split_method, allow_missing=True,
-        )[0]
-    return expand(
-        rules.pivot_merged_features_miller.output[0], feature_set=feature_set, allow_missing=True,
-    )[0]
+def model_table(feature_set: str) -> str:
+    """Return the pivot table pattern with the antibiotic wildcard still open."""
+    rule_output = (
+        rules.pivot_split_features_miller.output if feature_set in SPLIT_FEATURE_SETS
+        else rules.pivot_merged_features_miller.output
+    )
+    return expand(rule_output[0], feature_set=feature_set, allow_missing=True)[0]
 
 
 rule feature_table:
@@ -121,6 +114,6 @@ rule feature_table:
         sorted({
             table
             for feature_set in ML_FEATURE_SETS
-            for table in expand(model_table(feature_set, SPLIT_METHOD), antibiotic=ANTIBIOTICS)
+            for table in expand(model_table(feature_set), antibiotic=ANTIBIOTICS)
         })
     output: touch(OUT_DIR / "flags" / "feature_table.done")

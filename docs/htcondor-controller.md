@@ -75,10 +75,15 @@ immediately, enter the running job with `condor_ssh_to_job <job-id>` and send
 `SIGUSR1` to its Snakemake Python process. The signal prints a stack without
 terminating Snakemake.
 
+DataSAIL uses genomic distances and stratifies by phenotype via `e_strat`.
+The workflow reads train and test IDs from `datasail/<antibiotic>/splits.tsv`
+and keeps model results in `ml/datasail/<set>/<antibiotic>/`. Existing
+`split_method=datasail` commands still work. Remove the obsolete random
+holdout options `split_seed` and `split_test_size` from local configs.
+
 Pangenome clusters are processed in `pangenome_shards` fixed shards per
-antibiotic (config, default 2), with no checkpoint: the graphs are built from
-the training strains of the run's split method (`split_method`), so every
-split method and antibiotic has its own. Each shard rule runs as one HTCondor job with
+antibiotic (default 2). Each antibiotic's graphs use only its DataSAIL
+training strains. Each shard rule runs as one HTCondor job with
 `threads: 32`. `for_each_cluster.sh` processes the shard's clusters 32 at a time
 and fails the shard if any cluster fails; the other clusters still run, and the
 shard log marks each failure with `FAILED: <cluster>`. Per-shard memory in the

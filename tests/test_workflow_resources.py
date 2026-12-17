@@ -101,7 +101,7 @@ class WorkflowResourcesTest(unittest.TestCase):
         self.assertEqual(args.resources["mem_mb"].value, 24000)
 
 
-class MlMemoryHandlerTest(unittest.TestCase):
+class MlHandlerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Load the real model without importing the optional ML libraries.
@@ -130,6 +130,21 @@ class MlMemoryHandlerTest(unittest.TestCase):
                 )},
                 "antibiotic": "drug",
             }
+
+    def test_requires_explicit_nonempty_split_lists(self):
+        with self.handler_inputs() as inputs:
+            inputs["test"] = inputs["train"].with_name("test.txt")
+            inputs["test"].touch()
+            handler = self.handler_model(**inputs)
+            for train, test in (("", ""), ("a", " \n"), ("", "b")):
+                with self.subTest(train=train, test=test):
+                    handler.train.write_text(train)
+                    handler.test.write_text(test)
+                    with self.assertRaisesRegex(ValueError, "DataSAIL"):
+                        handler.read_split()
+            handler.train.write_text("a\n\nc\n")
+            handler.test.write_text("b\n")
+            self.assertEqual(handler.read_split(), (["a", "c"], ["b"]))
 
     def test_validates_mb_and_computes_fractional_gb(self):
         with self.handler_inputs() as inputs:

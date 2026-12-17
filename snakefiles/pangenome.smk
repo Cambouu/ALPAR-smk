@@ -4,15 +4,14 @@ PANGENOME_OUT_DIR = OUT_DIR / "pangenome"
 PANGENOME_LOGS_DIR = PANGENOME_OUT_DIR / "logs"
 
 # CD-HIT clusters the proteins of all strains (no labels). Everything after
-# that is fitted on one split: per split method and antibiotic, the graphs are
-# built from the training strains' proteins only, the log-odds features use the
-# training labels, and the test proteins are aligned to the training graph of
-# the cluster CD-HIT put them in. A cluster without training proteins gets no graph.
-SPLIT_PANGENOME_DIR = PANGENOME_OUT_DIR / "{split_method}" / "{antibiotic}"
-SPLIT_PANGENOME_LOGS_DIR = PANGENOME_LOGS_DIR / "{split_method}" / "{antibiotic}"
-SPLIT_BENCHMARK = "{split_method}_{antibiotic}"
+# that uses the DataSAIL split for each antibiotic. Graphs and log-odds
+# use training strains only. Test proteins are aligned to the corresponding
+# training graph. A cluster without training proteins gets no graph.
+SPLIT_PANGENOME_DIR = PANGENOME_OUT_DIR / "datasail" / "{antibiotic}"
+SPLIT_PANGENOME_LOGS_DIR = PANGENOME_LOGS_DIR / "datasail" / "{antibiotic}"
+SPLIT_BENCHMARK = "datasail_{antibiotic}"
 
-# The clusters of each split method and antibiotic are processed in a fixed
+# The clusters of each antibiotic are processed in a fixed
 # number of shards rather than one job per cluster. Tens of thousands of
 # per-cluster jobs made Snakemake's checkpoint re-evaluation and group
 # validation take hours and many GiB in the controller. A static shard count
@@ -61,7 +60,7 @@ rule cluster_fasta_splits:
     input:
         cluster_store = rules.split_cluster_fasta.output[0],
         # A single path: the script validates it as one file.
-        split_table = lambda wc: expand(SPLIT_TABLES[wc.split_method](), antibiotic=wc.antibiotic)[0],
+        split_table = rules.datasail_runner.output[0],
     output: directory(SPLIT_PANGENOME_DIR / "cluster_sequences" / "{split_category}"),
     log: SPLIT_PANGENOME_LOGS_DIR / "cluster_fasta_splits_{split_category}.log",
     benchmark: BENCHMARKS_DIR / f"cluster_fasta_splits_{SPLIT_BENCHMARK}_{{split_category}}.tsv",
@@ -335,7 +334,7 @@ rule merge_bubble_features_test:
 rule pangenome:
     localrule: True
     input:
-        bubble_features_train = expand(rules.merge_bubble_features.output, split_method=[SPLIT_METHOD], antibiotic=ANTIBIOTICS),
-        panpa_index = expand(rules.panpa_build_index.output, split_method=[SPLIT_METHOD], antibiotic=ANTIBIOTICS),
-        bubble_features_test = expand(rules.merge_bubble_features_test.output, split_method=[SPLIT_METHOD], antibiotic=ANTIBIOTICS),
+        bubble_features_train = expand(rules.merge_bubble_features.output, antibiotic=ANTIBIOTICS),
+        panpa_index = expand(rules.panpa_build_index.output, antibiotic=ANTIBIOTICS),
+        bubble_features_test = expand(rules.merge_bubble_features_test.output, antibiotic=ANTIBIOTICS),
     output: touch(OUT_DIR / "flags" / "pangenome.done")

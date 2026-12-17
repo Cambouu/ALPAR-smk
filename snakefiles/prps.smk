@@ -5,7 +5,7 @@ PRPS_LOGS_DIR = PRPS_OUT_DIR / "logs"
 
 # Pivot table of the first feature set in ml_feature_sets, on the split if the
 # set has split-fitted families ({antibiotic} stays a wildcard).
-PRPS_FEATURE_MATRIX = model_table(PRIMARY_FEATURE_SET, SPLIT_METHOD)
+PRPS_FEATURE_MATRIX = model_table(PRIMARY_FEATURE_SET)
 
 rule prps_runner:
     group: "prps_runner_batch"

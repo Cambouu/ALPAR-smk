@@ -35,17 +35,9 @@ feature_sets:
   gpa_panproteome: [gpa, panproteome]
 # Tables built and models trained; the first one also feeds PRPS and GWAS.
 ml_feature_sets: [snp_gpa]
-# Train/test split of the models, one per run: datasail (cluster split) or
-# stratified (random, stratified by label as the supervisor's holdout).
-# Results in ml/<split method>/<set>/, so the other split can be run later on
-# the same output directory. Panproteome graphs and features are built from
-# the split's training strains.
-split_method: datasail
-split_test_size: 0.2
-split_seed: 42
 gpa_method: "cd-hit"
 # Pangenome clusters are processed in this many fixed shards per antibiotic
-# (for the run's split method). Each shard is one multithreaded job per rule
+# using the DataSAIL training strains. Each shard is one job per rule
 # that runs its clusters in parallel (2 antibiotics x 2 shards = 4 jobs per
 # rule; 8 shards over all strains took about 2 min per job).
 pangenome_shards: 2
@@ -68,5 +60,6 @@ ml_param_grid_low_memory_mode: True
 ml_important_feature_limit: -1
 mock: False
 
+# DataSAIL C1e uses genomic distances and per-antibiotic phenotype labels (e_strat).
 datasail_delta: 0.1
 datasail_epsilon: 0.2

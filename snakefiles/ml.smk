@@ -5,7 +5,7 @@ ML_LOGS_DIR = ML_OUT_DIR / "logs"
 
 # Pivot table of the first feature set in ml_feature_sets (on the split, if the
 # set has split-fitted families), for the PRPS helpers.
-PRIMARY_PIVOT_TABLE = model_table(PRIMARY_FEATURE_SET, SPLIT_METHOD)
+PRIMARY_PIVOT_TABLE = model_table(PRIMARY_FEATURE_SET)
 
 
 rule prps_ml_preprocessor:
@@ -35,27 +35,24 @@ rule copy_and_zip_file:
         gzip -c {input} > {output} 2> {log}
         """
 
-# One model per split method, feature set and antibiotic, in
-# ml/<split method>/<set>/<antibiotic>/.
-ML_RUN_DIR = Path("{split_method}") / "{feature_set}" / "{antibiotic}"
-ML_RUN_NAME = "seed_{random_seed}_testsize_{test_size}_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}"
+# Preserve the paths of existing DataSAIL results.
+ML_RUN_DIR = Path("datasail") / "{feature_set}" / "{antibiotic}"
+ML_RUN_NAME = "seed_{random_seed}_testsize_0.2_resampling_{resampling_strategy}_{model_type}_FIA_{feature_importance_analysis_strategy}"
 
 rule combined_ml:
     group: "combined_ml_batch"
     input:
-        # snp_gpa reads one table for every split; sets with panproteome
-        # features read the table fitted on this split's training strains.
-        binary_mutation_table = lambda wildcards: expand(model_table(wildcards.feature_set, wildcards.split_method), antibiotic=wildcards.antibiotic)[0],
+        binary_mutation_table = lambda wildcards: expand(model_table(wildcards.feature_set), antibiotic=wildcards.antibiotic)[0],
         phenotype_table = rules.phenotype_dataframe_creator.output[0],
         # combined_ml.py validates train/test as single paths, not lists.
-        train = lambda wildcards: expand(rules.split_train_test.output, split_method=wildcards.split_method, split_category=["train"], antibiotic=wildcards.antibiotic)[0],
-        test = lambda wildcards: expand(rules.split_train_test.output, split_method=wildcards.split_method, split_category=["test"], antibiotic=wildcards.antibiotic)[0],
+        train = lambda wildcards: expand(rules.split_train_test.output, split_category=["train"], antibiotic=wildcards.antibiotic)[0],
+        test = lambda wildcards: expand(rules.split_train_test.output, split_category=["test"], antibiotic=wildcards.antibiotic)[0],
     output:
         best_params = ML_OUT_DIR / ML_RUN_DIR / f"{ML_RUN_NAME}_best_params.txt",
         model_file  = ML_OUT_DIR / ML_RUN_DIR / f"{ML_RUN_NAME}_model.sav",
         result      = ML_OUT_DIR / ML_RUN_DIR / f"{ML_RUN_NAME}_Result.txt",
         fia         = ML_OUT_DIR / ML_RUN_DIR / f"{ML_RUN_NAME}.txt",
-    benchmark: BENCHMARKS_DIR / f"combined_ml_{{split_method}}_{{feature_set}}_{{antibiotic}}_{ML_RUN_NAME}.tsv"
+    benchmark: BENCHMARKS_DIR / f"combined_ml_datasail_{{feature_set}}_{{antibiotic}}_{ML_RUN_NAME}.tsv"
     log: ML_LOGS_DIR / ML_RUN_DIR / f"{ML_RUN_NAME}.log"
     params:
         feature_importance_analysis = True,
@@ -82,11 +79,9 @@ rule ml:
     input:
         expand(
             rules.combined_ml.output,
-            split_method=[SPLIT_METHOD],
             antibiotic=ANTIBIOTICS,
             feature_set=ML_FEATURE_SETS,
             random_seed=[42],
-            test_size=[0.2],
             resampling_strategy=["cv"],
             model_type=["xgb"],
             feature_importance_analysis_strategy=["gini"] # perm_importance

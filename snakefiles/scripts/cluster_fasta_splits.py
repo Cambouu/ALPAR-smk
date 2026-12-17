@@ -25,7 +25,7 @@ class ClusterFastaSplitHandler(BaseModel):
         description="Directory containing one FASTA per CD-HIT cluster."
     )
     split_table: FilePath = Field(
-        description="Split table of one split method: '<checksum>\\t<train|test>' rows."
+        description="DataSAIL split table: '<checksum>\\t<train|test>' rows."
     )
     output_dir: Path
     log_file: Annotated[Path, BeforeValidator(force_new_file)]

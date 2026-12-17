@@ -1,4 +1,4 @@
-"""Exercise sharded, per-split pangenome execution and recovery with fake bio tools."""
+"""Exercise sharded, per-antibiotic pangenome execution and recovery with fake bio tools."""
 
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,12 +26,11 @@ CLUSTERS = {
     "Cluster_2.fasta": ("c",),
     "Cluster_3.fasta": ("a", "c"),
 }
-# The same split for both antibiotics; the two methods differ.
+# Different per-antibiotic assignments catch accidental reuse of the first split.
 SPLITS = {
-    "datasail": {"train": {"a", "b"}, "test": {"c"}},
-    "stratified": {"train": {"b", "c"}, "test": {"a"}},
+    "drug_a": {"train": {"a", "b"}, "test": {"c"}},
+    "drug_b": {"train": {"b", "c"}, "test": {"a"}},
 }
-DRUGS = ("drug_a", "drug_b")
 
 
 class PangenomeWorkflowTest(unittest.TestCase):
@@ -140,8 +139,8 @@ elif name == "PanPA":
                 (bindir / name).symlink_to(tool)
             for name in ("clusters.clstr", "proteins.faa"):
                 (root / name).touch()
-            for method, categories in SPLITS.items():
-                (root / f"{method}_splits.tsv").write_text("".join(
+            for drug, categories in SPLITS.items():
+                (root / f"{drug}_splits.tsv").write_text("".join(
                     f"{strain}\t{category}\n"
                     for category, strains in categories.items() for strain in sorted(strains)
                 ))
@@ -152,31 +151,22 @@ BENCHMARKS_DIR = OUT_DIR / "benchmarks"
 SCRIPTS_DIR = Path({str(scripts)!r})
 ENVS_DIR = {str(REPO / "snakefiles/envs/alpar-smk-{0}.yaml")!r}
 CONTAINERS = "docker://docker.io/cambouu/alpar-smk-{{0}}"
-ANTIBIOTICS = {DRUGS!r}
-# pangenome.smk's own target builds this split; the tests also request the other.
-SPLIT_METHOD = "datasail"
+ANTIBIOTICS = {tuple(SPLITS)!r}
 # More shards than clusters, so one shard is empty.
 config.setdefault("pangenome_shards", 4)
 wildcard_constraints:
     antibiotic = "drug_a|drug_b",
-    split_method = "datasail|stratified",
     split_category = "train|test",
 rule cdhit_runner:
     output: clstr="clusters.clstr"
 rule combine_faa_files:
     output: "proteins.faa"
 rule datasail_runner:
-    output: "datasail_splits.tsv"
-rule stratified_split_runner:
-    output: "stratified_splits.tsv"
-SPLIT_TABLES = {{
-    "datasail": lambda: rules.datasail_runner.output[0],
-    "stratified": lambda: rules.stratified_split_runner.output[0],
-}}
+    output: "{{antibiotic}}_splits.tsv"
 rule split_phenotype_dataframe:
     localrule: True
-    input: lambda wc: SPLIT_TABLES[wc.split_method]()
-    output: "phenotypes/{{split_method}}/{{antibiotic}}/{{split_category}}_phenotype_dataframe.tsv"
+    input: rules.datasail_runner.output[0]
+    output: "phenotypes/{{antibiotic}}/{{split_category}}_phenotype_dataframe.tsv"
     run:
         rows = [line.split("\\t") for line in Path(input[0]).read_text().splitlines()]
         Path(output[0]).write_text(f"checksum\\t{{wildcards.antibiotic}}\\n" + "".join(
@@ -199,91 +189,77 @@ include: {str(REPO / "snakefiles/pangenome.smk")!r}
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def targets(self):
-        # The pangenome target builds one split (SPLIT_METHOD); the files of
-        # both splits are requested directly.
-        return ["pangenome", *[
-            path
-            for method in SPLITS for drug in DRUGS
-            for path in (
-                f"out/pangenome/{method}/{drug}/bubble_features_train.tsv",
-                f"out/pangenome/{method}/{drug}/bubble_features_test.tsv",
-                f"out/pangenome/{method}/{drug}/panpa/index.pickle",
-            )
-        ]]
-
-    def manifests(self, root, method, drug):
-        paths = sorted((root / "out/pangenome" / method / drug / "cluster_shards").glob("*.txt"))
+    def manifests(self, root, drug):
+        paths = sorted((root / "out/pangenome/datasail" / drug / "cluster_shards").glob("*.txt"))
         self.assertEqual([path.stem for path in paths], ["0000", "0001", "0002", "0003"])
         return {path.stem: path.read_text().split() for path in paths}
 
-    def shard_of(self, root, method, drug, cluster):
-        return next(shard for shard, names in self.manifests(root, method, drug).items() if cluster in names)
+    def shard_of(self, root, drug, cluster):
+        return next(shard for shard, names in self.manifests(root, drug).items() if cluster in names)
 
     def test_sharded_execution_and_single_shard_recovery(self):
         with self.fixture() as root:
             dry_run = self.run_workflow(
                 root, "--dry-run", "--jobs", "2",
                 "--profile", str(REPO / "snakefiles/profiles/htcondor-containers"),
-                "--", *self.targets(),
+                "--", "pangenome",
             )
             self.assert_success(dry_run)
             dry_log = dry_run.stdout + dry_run.stderr
             # The profile loads the real config: one multithreaded job per
-            # shard, rule, split method and antibiotic, and no Snakemake job
+            # shard, rule and antibiotic, and no Snakemake job
             # groups for the shard rules.
             config = yaml.safe_load((REPO / "snakefiles/config/config.yaml").read_text())
             for rule in SHARD_RULES:
                 self.assertNotIn(f"Group job {rule} ", dry_log)
                 self.assertEqual(
                     len(re.findall(rf"^rule {rule}:$", dry_log, re.M)),
-                    config["pangenome_shards"] * len(SPLITS) * len(DRUGS), rule,
+                    config["pangenome_shards"] * len(SPLITS), rule,
                 )
             # Shard jobs take every core (--cores 4 here, 32 from the profile).
             self.assertIn("threads: 4", dry_log)
             self.assertNotIn("checkpoint", dry_log.lower())
-            self.assert_success(self.run_workflow(root, "--", *self.targets()))
+            self.assert_success(self.run_workflow(root, "--", "pangenome"))
             self.assertTrue((root / "out/flags/pangenome.done").is_file())
-            for method, categories in SPLITS.items():
+            for drug, categories in SPLITS.items():
                 train, test = categories["train"], categories["test"]
                 with_train = sorted(name for name, strains in CLUSTERS.items() if train & set(strains))
-                for drug in DRUGS:
-                    with self.subTest(method=method, drug=drug):
-                        base = root / "out/pangenome" / method / drug
-                        # Only clusters with a training protein are sharded.
-                        manifests = self.manifests(root, method, drug)
-                        self.assertEqual(sorted(name for names in manifests.values() for name in names), with_train)
-                        self.assertIn([], manifests.values())
-                        # Alignments, graphs and the index hold training proteins only.
-                        alignments = list((base / "cluster_alignments").glob("*/*.fasta"))
-                        self.assertEqual(sorted(path.name for path in alignments), with_train)
-                        for path in alignments:
-                            strains = {
-                                line[1:].split("_", 1)[0]
-                                for line in path.read_text().splitlines() if line.startswith(">")
-                            }
-                            self.assertTrue(strains and strains <= train, (path, strains))
-                        graphs = sorted(path.name for path in (base / "panpa/gfa").glob("*/*.gfa"))
-                        self.assertEqual(graphs, [name + ".gfa" for name in with_train])
-                        index = (base / "panpa/index.pickle").read_text().splitlines()
-                        self.assertEqual([Path(path).name for path in index], with_train)
-                        self.assertTrue(all(Path(path).is_absolute() for path in index))
-                        # Cluster_1 holds every strain, so its training graph is
-                        # the only one with features; the test strain is aligned to it.
-                        train_rows = (base / "bubble_features_train.tsv").read_text().splitlines()
-                        test_rows = (base / "bubble_features_test.tsv").read_text().splitlines()
-                        self.assertEqual({row.split("\t")[0] for row in train_rows}, train)
-                        self.assertEqual({row.split("\t")[0] for row in test_rows}, test)
-                        self.assertEqual(
-                            {row.split("\t")[1] for row in train_rows + test_rows},
-                            {"Cluster_1.fasta_chain_1"},
-                        )
-                        # Cluster_3 has a test protein but no feature, so it is not aligned.
-                        shard3 = self.shard_of(root, method, drug, "Cluster_3.fasta")
-                        self.assertFalse((base / f"panpa/alignments/{shard3}/Cluster_3.fasta.gaf").read_bytes())
+                with self.subTest(drug=drug):
+                    base = root / "out/pangenome/datasail" / drug
+                    # Only clusters with a training protein are sharded.
+                    manifests = self.manifests(root, drug)
+                    self.assertEqual(sorted(name for names in manifests.values() for name in names), with_train)
+                    self.assertIn([], manifests.values())
+                    # Alignments, graphs and the index hold training proteins only.
+                    alignments = list((base / "cluster_alignments").glob("*/*.fasta"))
+                    self.assertEqual(sorted(path.name for path in alignments), with_train)
+                    for path in alignments:
+                        strains = {
+                            line[1:].split("_", 1)[0]
+                            for line in path.read_text().splitlines() if line.startswith(">")
+                        }
+                        self.assertTrue(strains and strains <= train, (path, strains))
+                    graphs = sorted(path.name for path in (base / "panpa/gfa").glob("*/*.gfa"))
+                    self.assertEqual(graphs, [name + ".gfa" for name in with_train])
+                    index = (base / "panpa/index.pickle").read_text().splitlines()
+                    self.assertEqual([Path(path).name for path in index], with_train)
+                    self.assertTrue(all(Path(path).is_absolute() for path in index))
+                    # Cluster_1 holds every strain, so its training graph is
+                    # the only one with features; the test strain is aligned to it.
+                    train_rows = (base / "bubble_features_train.tsv").read_text().splitlines()
+                    test_rows = (base / "bubble_features_test.tsv").read_text().splitlines()
+                    self.assertEqual({row.split("\t")[0] for row in train_rows}, train)
+                    self.assertEqual({row.split("\t")[0] for row in test_rows}, test)
+                    self.assertEqual(
+                        {row.split("\t")[1] for row in train_rows + test_rows},
+                        {"Cluster_1.fasta_chain_1"},
+                    )
+                    # Cluster_3 has a test protein but no feature, so it is not aligned.
+                    shard3 = self.shard_of(root, drug, "Cluster_3.fasta")
+                    self.assertFalse((base / f"panpa/alignments/{shard3}/Cluster_3.fasta.gaf").read_bytes())
             base = root / "out/pangenome/datasail/drug_a"
-            shard0 = self.shard_of(root, "datasail", "drug_a", "Cluster_0.fasta")
-            shard1 = self.shard_of(root, "datasail", "drug_a", "Cluster_1.fasta")
+            shard0 = self.shard_of(root, "drug_a", "Cluster_0.fasta")
+            shard1 = self.shard_of(root, "drug_a", "Cluster_1.fasta")
             self.assertNotEqual(shard0, shard1)
             # Cluster_0 has no test protein.
             self.assertFalse((base / f"panpa/alignments/{shard0}/Cluster_0.fasta.gaf").read_bytes())
@@ -293,7 +269,7 @@ include: {str(REPO / "snakefiles/pangenome.smk")!r}
             merged = base / "bubble_features_train.tsv"
             original = merged.read_bytes()
             shutil.rmtree(base / f"bubble_features/train/{shard0}")
-            self.assert_success(self.run_workflow(root, "--", *self.targets()))
+            self.assert_success(self.run_workflow(root, "--", "pangenome"))
             self.assertEqual(retained.stat().st_mtime_ns, retained_mtime)
             self.assertEqual(merged.read_bytes(), original)
             # A failing graph tool must fail its shard, not yield an empty GAF.
@@ -312,14 +288,14 @@ include: {str(REPO / "snakefiles/pangenome.smk")!r}
         triggers = profile["rerun-triggers"]
         self.assertNotIn("code", triggers)
         with self.fixture() as root:
-            self.assert_success(self.run_workflow(root, "--", *self.targets(), triggers=triggers))
+            self.assert_success(self.run_workflow(root, "--", "pangenome", triggers=triggers))
             moved = root / "scripts_next_run"
             shutil.copytree(root / "scripts", moved)
             snakefile = root / "Snakefile"
             source = snakefile.read_text()
             self.assertEqual(source.count(repr(str(root / "scripts"))), 1)
             snakefile.write_text(source.replace(repr(str(root / "scripts")), repr(str(moved))))
-            dry_run = self.run_workflow(root, "--dry-run", "--", *self.targets(), triggers=triggers)
+            dry_run = self.run_workflow(root, "--dry-run", "--", "pangenome", triggers=triggers)
             self.assert_success(dry_run)
             self.assertIn("Nothing to be done", dry_run.stdout + dry_run.stderr)
 

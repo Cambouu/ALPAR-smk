@@ -56,7 +56,6 @@ EXPECTED_ENVIRONMENTS = {
     "decision_tree_input_creator": "gwas",
     "prps_ml_preprocessor": "python313",
     "combined_ml": "ml",
-    "stratified_split_runner": "ml",
 }
 
 
@@ -103,7 +102,7 @@ class WorkflowContainersTest(unittest.TestCase):
             rules = {rule.name: rule for rule in workflow.rules}
             env_rules = {name for name, rule in rules.items() if rule.conda_env}
             self.assertEqual(env_rules, set(EXPECTED_ENVIRONMENTS))
-            self.assertEqual(len(env_rules), 42)
+            self.assertEqual(len(env_rules), 41)
             for name, key in EXPECTED_ENVIRONMENTS.items():
                 with self.subTest(rule=name):
                     self.assertEqual(
@@ -137,7 +136,7 @@ class WorkflowContainersTest(unittest.TestCase):
 
     def test_general_purpose_container_is_inherited(self):
         with self.workflow() as workflow:
-            self.assertEqual(len(workflow.rules), 67)
+            self.assertEqual(len(workflow.rules), 66)
             for rule in workflow.rules:
                 if not rule.conda_env:
                     self.assertEqual(

@@ -9,7 +9,6 @@ from typing import Annotated, Literal, cast
 
 import numpy as np
 import pandas as pd
-import sklearn.model_selection
 import sklearn.metrics
 import xgboost as xgb
 from loguru import logger
@@ -51,7 +50,6 @@ class SnakemakeHandler(BaseModel):
     antibiotic: str
     random_seed: int = 42
     cv_split: PositiveInt = 4
-    test_size: float = 0.2
     model_type: Literal["rf", "svm", "gb", "histgb", "xgb", "lr"] = "xgb"
     feature_importance_analysis: bool = False
     save_model: bool = False
@@ -65,7 +63,6 @@ class SnakemakeHandler(BaseModel):
     kernel: Literal["linear", "poly", "rbf", "sigmoid", "precomputed"] = "linear"
     optimization: bool = False
     validation: list[str] = Field(default_factory=list)
-    stratify: bool = True
     feature_importance_analysis_strategy: Literal["gini", "permutation_importance", "absolute_feature_weights"] = "gini"
     # Features written to the FIA file; -1 writes every feature with importance > 0.
     important_feature_limit: Annotated[int, Field(ge=-1)] = -1
@@ -84,6 +81,18 @@ class SnakemakeHandler(BaseModel):
     def mem_gb(self) -> float:
         """Expose the MB allocation in GB for the existing ML memory checks."""
         return self.mem_mb / 1000
+
+    def read_split(self) -> tuple[list[str], list[str]]:
+        """Require both ID lists so a missing split cannot turn into a random holdout."""
+        with self.train.open() as f:
+            train = [line.strip() for line in f if line.strip()]
+        with self.test.open() as f:
+            test = [line.strip() for line in f if line.strip()]
+
+        if not train or not test:
+            raise ValueError("DataSAIL train and test lists must both be non-empty.")
+        return train, test
+
 
 def output_file_writer(outfile, y_test, y_hat, cls=None, best_c=None):
     import sklearn.metrics
@@ -164,7 +173,6 @@ def main(handler: SnakemakeHandler):
     antibiotic = handler.antibiotic
     random_seed = handler.random_seed
     cv_split = handler.cv_split
-    test_size = handler.test_size
     n_jobs = handler.threads
     ram = handler.mem_gb
     model_type = handler.model_type
@@ -180,7 +188,6 @@ def main(handler: SnakemakeHandler):
     kernel = handler.kernel
     optimization = handler.optimization
     validation = handler.validation
-    stratify = handler.stratify
     feature_importance_analysis_strategy = handler.feature_importance_analysis_strategy
     important_feature_limit = handler.important_feature_limit
     param_grid_size = handler.param_grid_size
@@ -189,11 +196,7 @@ def main(handler: SnakemakeHandler):
     parameter_search_strategy = handler.parameter_search_strategy
     parameter_search_n_iter = handler.parameter_search_n_iter
 
-    with handler.train.open() as f:
-        train = [line.strip() for line in f if line.strip()]
-    with handler.test.open() as f:
-        test = [line.strip() for line in f if line.strip()]
-
+    train, test = handler.read_split()
     logger.info(
         f"Loaded split definitions: train={len(train)} strains, test={len(test)} strains, validation={len(validation)} strains"
     )
@@ -314,22 +317,7 @@ def main(handler: SnakemakeHandler):
         f"Prepared arrays: genotype_array shape={genotype_array.shape}, phenotype_array shape={phenotype_array.shape}"
     )
 
-    if len(train) == 0 and len(test) == 0:
-        logger.info(
-            f"Using automatic train_test_split with test_size={float(test_size)} and stratify={stratify}"
-        )
-        X = genotype_array[:, :].astype(float)
-        y = phenotype_array[:].astype(float)
-
-        if stratify:
-            X_train, X_test, y_train, y_test = sklearn.model_selection.train_test_split(
-            genotype_array, phenotype_array, random_state=random_seed, test_size=float(test_size), stratify=phenotype_array)
-        else:
-            X_train, X_test, y_train, y_test = sklearn.model_selection.train_test_split(
-            genotype_array, phenotype_array, random_state=random_seed, test_size=float(test_size))
-        logger.info(f"Split complete: X_train={X_train.shape}, X_test={X_test.shape}")
-
-    elif len(train) > 0 and len(test) > 0 and len(validation) > 0:
+    if validation:
         logger.info("Using explicit train/test/validation strain lists.")
         X_train = []
         y_train = []
@@ -1067,7 +1055,6 @@ if __name__ == "__main__":
         # Wildcards
         antibiotic=snakemake.wildcards['antibiotic'],
         random_seed=snakemake.wildcards['random_seed'],
-        test_size=snakemake.wildcards['test_size'],
         model_type=snakemake.wildcards['model_type'],
         resampling_strategy=snakemake.wildcards['resampling_strategy'],
         feature_importance_analysis_strategy=snakemake.wildcards['feature_importance_analysis_strategy'],
