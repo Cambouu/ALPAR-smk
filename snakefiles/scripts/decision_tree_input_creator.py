@@ -1,8 +1,10 @@
 import csv
+import itertools
 import math
 import pickle
 import tempfile
 from contextlib import suppress
+from pathlib import Path
 from typing import Annotated
 
 import pandas as pd
@@ -63,7 +65,7 @@ def pyseer_plot_file_creator(input_file) -> pd.DataFrame:
 
         lrt_p_val = float(splitted[3].strip())
 
-        log_val = -math.log(lrt_p_val)
+        log_val = -math.log(lrt_p_val) if lrt_p_val > 0 else float("inf")
 
         rows.append({
             "#CHR": 26,
@@ -119,6 +121,57 @@ def output_file_writer(outfile, y_test, y_hat, cls=None, best_c=None):
             ofile.write(f"Error calculating metrics: {e}\n")
 
 
+def write_top_mutations_table(
+    binary_table: Path | str,
+    top_gwas_results: list[str],
+    output_file: Path | str,
+) -> tuple[int, int]:
+    """Filter a long-format (strain, mutation, 0/1) or wide-format binary mutation table
+    down to `top_gwas_results` and write a wide Strain x Mutation TSV."""
+    ordered_features = list(dict.fromkeys(top_gwas_results))
+    top_set = set(ordered_features)
+
+    with open(binary_table, "r", encoding="utf-8") as infile:
+        reader = csv.reader(infile, delimiter="\t")
+        first_row = next((row for row in reader if row), None)
+        if first_row is None:
+            raise ValueError(f"Binary mutation table is empty: {binary_table}")
+
+        is_long_format = len(first_row) == 3 and first_row[2].strip() in {"0", "1", "2"}
+
+        with open(output_file, "w", encoding="utf-8", newline="") as outfile:
+            writer = csv.writer(outfile, delimiter="\t", lineterminator="\n")
+            if is_long_format:
+                strains: dict[str, None] = {}
+                hits: dict[str, set[str]] = {}
+                for row in itertools.chain([first_row], reader):
+                    if len(row) < 3:
+                        continue
+                    strain, mutation, val = row[0], row[1], row[2].strip()
+                    strains[strain] = None
+                    if mutation in top_set and val == "1":
+                        hits.setdefault(strain, set()).add(mutation)
+
+                writer.writerow(["Strain", *ordered_features])
+                for strain in strains:
+                    strain_muts = hits.get(strain, ())
+                    writer.writerow([
+                        strain,
+                        *("1" if mut in strain_muts else "0" for mut in ordered_features),
+                    ])
+                return len(strains), len(ordered_features)
+
+            keep = [(idx, name) for idx, name in enumerate(first_row[1:], start=1) if name in top_set]
+            writer.writerow(["Strain", *(name for _, name in keep)])
+            n_strains = 0
+            for row in reader:
+                if not row:
+                    continue
+                writer.writerow([row[0], *(row[idx] for idx, _ in keep)])
+                n_strains += 1
+            return n_strains, len(keep)
+
+
 def decision_tree(
         binary_mutation_table,
         phenotype_table,
@@ -135,33 +188,22 @@ def decision_tree(
     phenotype_df = pd.read_csv(
         phenotype_table, sep="\t", index_col=0, header=0)
 
-    strains_to_be_skipped_phenotype = []
-    for strain in phenotype_df.index.to_list():
-        if strain not in genotype_df.index.to_list():
-            strains_to_be_skipped_phenotype.append(strain)
+    genotype_df.index = genotype_df.index.astype(str)
+    phenotype_df.index = phenotype_df.index.astype(str)
 
-    phenotype_df = phenotype_df.drop(strains_to_be_skipped_phenotype, axis=0)
-
-    # Make sure rows are matching
+    # Align rows to genotype strains and drop uninformative phenotypes
+    # (empty/NaN in ALPAR-smk, or code 2 in legacy upstream tables).
     phenotype_df = phenotype_df.reindex(genotype_df.index)
+    labels = phenotype_df[antibiotic]
+    valid_mask = labels.notna() & ~labels.astype(str).str.strip().isin({"2", "2.0", ""})
+    genotype_df = genotype_df.loc[valid_mask]
+    phenotype_df = phenotype_df.loc[valid_mask]
 
-    index_of_antibiotic = phenotype_df.columns.get_loc(antibiotic)
+    if genotype_df.shape[1] == 0:
+        raise ValueError("No matching significant mutations found in binary table.")
 
-    # Get rid of uninformative strains for given antibiotic
-    strains_to_be_skipped = []
-
-    for strain in phenotype_df.index.to_list():
-        if phenotype_df.loc[strain, antibiotic] == "2" or phenotype_df.loc[strain, antibiotic] == 2:
-            strains_to_be_skipped.append(strain)
-
-    genotype_df = genotype_df.drop(strains_to_be_skipped, axis=0)
-    phenotype_df = phenotype_df.drop(strains_to_be_skipped, axis=0)
-
-    genotype_array = genotype_df.to_numpy()
-    phenotype_array = phenotype_df.to_numpy()
-
-    X = genotype_array[:, :].astype(int)
-    y = phenotype_array[:, index_of_antibiotic].astype(float)
+    X = genotype_df.to_numpy(dtype=int)
+    y = phenotype_df[antibiotic].to_numpy(dtype=float)
     if stratify:
         X_train, X_test, y_train, y_test = sklearn.model_selection.train_test_split(
             X, y, random_state=random_seed, test_size=float(test_size), stratify=y)
@@ -175,7 +217,8 @@ def decision_tree(
     y_hat = clf.predict(X_test)
 
     output_file_writer(tree_result, y_test, y_hat, clf)
-    pickle.dump(clf, open(tree_model, 'wb'))
+    with open(tree_model, 'wb') as model_file:
+        pickle.dump(clf, model_file)
 
 
 @logger.catch(reraise=True)
@@ -196,41 +239,12 @@ def main(handler: SnakemakeHandler):
         logger.warning(f"No significant SNPs found for {handler.pyseer_output_sorted_cleaned}")
         logger.info("Decision tree will not be generated for this antibiotic")
         return
-        
-    # Read the binary table into a dictionary
-    with open(handler.binary_table, 'r') as f:
-        reader = csv.reader(f, delimiter='\t')
-        headers = next(reader)
-        header_indices = {name: index for index, name in enumerate(headers[1:], start=1)}
-        binary_table_dict = {}
-        for row in reader:
-            strain = row[0]
-            mutations = row[1:]
-            binary_table_dict[strain] = {mutation_name: mutations[header_indices[mutation_name]-1] for mutation_name in headers[1:]}
-    
-    cols_to_be_dropped = []
 
-    for col in headers[1:]:
-        if col not in top_gwas_results:
-            cols_to_be_dropped.append(col)
-    
-    for col in cols_to_be_dropped:
-        for strain in binary_table_dict.keys():
-            del binary_table_dict[strain][col]
-
-    headers = [header for header in headers if header not in cols_to_be_dropped]
-
-    with tempfile.NamedTemporaryFile(mode='w', delete=False) as temp_file:
-        headers = ['Strain'] + list(next(iter(binary_table_dict.values())).keys())
-        temp_file.write('\t'.join(headers) + '\n')
-        
-        for strain, mutations in binary_table_dict.items():
-            row = [strain] + [mutations[mutation] for mutation in headers[1:]]
-            temp_file.write('\t'.join(row) + '\n')
-
-        temp_file.flush()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        temp_table = Path(tmpdir) / "gwas_top_results.tsv"
+        write_top_mutations_table(handler.binary_table, top_gwas_results, temp_table)
         decision_tree(
-            binary_mutation_table = temp_file.name,
+            binary_mutation_table = temp_table,
             phenotype_table = handler.phenotype_file_path,
             antibiotic = handler.antibiotic,
             random_seed = 42,

@@ -112,7 +112,7 @@ rule align_clusters:
                 echo "Single sequence; skipping alignment."
                 cp "$STORE/$1" "$OUT/$1"
             else
-                mafft --auto --thread 1 "$STORE/$1" > "$OUT/$1"
+                mafft --amino --auto --thread 1 "$STORE/$1" > "$OUT/$1"
             fi'
         """
 
