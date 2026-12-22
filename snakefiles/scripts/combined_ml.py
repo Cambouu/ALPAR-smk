@@ -1,10 +1,12 @@
 import csv
 import itertools
+import math
 import os
 import pickle
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from pathlib import Path
 from typing import Annotated, Literal, cast
 
 import numpy as np
@@ -165,6 +167,114 @@ def parameter_sampler(param_grid_dict, n_iter=10, random_state=None):
             samples.append(s)
     return samples
 
+def load_valid_phenotypes(
+    phenotype_table: str | Path,
+    antibiotic: str,
+) -> tuple[dict[str, float], int, list[str]]:
+    """Load strain phenotypes for one antibiotic, skipping missing and code-2 labels."""
+    with open(phenotype_table, 'r', encoding='utf-8') as file:
+        reader = csv.reader(file, delimiter='\t')
+        headers = next(reader)
+        if antibiotic not in headers[1:]:
+            raise ValueError(
+                f"Antibiotic '{antibiotic}' not found in phenotype table columns: {headers[1:]}"
+            )
+        antibiotic_index = headers.index(antibiotic) - 1
+        raw_phenotype_data = {rows[0]: rows[1:] for rows in reader if rows}
+
+    valid_phenotypes: dict[str, float] = {}
+    strains_to_be_skipped: list[str] = []
+    for strain, phenotypes in raw_phenotype_data.items():
+        raw_value = phenotypes[antibiotic_index] if len(phenotypes) > antibiotic_index else None
+        text = "" if raw_value is None else raw_value.strip()
+        if not text or text == "2":
+            strains_to_be_skipped.append(strain)
+            continue
+        try:
+            numeric = float(text)
+        except ValueError:
+            strains_to_be_skipped.append(strain)
+            continue
+        if not math.isfinite(numeric):
+            strains_to_be_skipped.append(strain)
+            continue
+        valid_phenotypes[strain] = numeric
+
+    return valid_phenotypes, len(raw_phenotype_data), strains_to_be_skipped
+
+
+def load_aligned_genotypes(
+    binary_mutation_table: str | Path,
+    valid_phenotypes: dict[str, float],
+    keep_missing: bool,
+) -> tuple[list[str], dict[str, int], np.ndarray, np.ndarray, dict[str, int]]:
+    """Stream only strains present in valid_phenotypes and return aligned X, y arrays.
+
+    Filtering during the read keeps row indices strictly aligned with phenotypes even
+    when binary_mutation_table contains strains from other species, and avoids
+    allocating memory for unused rows. Empty panproteome log-odds cells remain NaN
+    when keep_missing is True, including entire columns that are missing for this
+    species.
+    """
+    total_table_strains = 0
+    n_strains = 0
+    with open(binary_mutation_table, 'rb') as file:
+        next(file, None)
+        for raw_line in file:
+            if not raw_line or raw_line in (b'\n', b'\r\n'):
+                continue
+            total_table_strains += 1
+            strain = raw_line.split(b'\t', 1)[0].decode('utf-8', errors='replace').rstrip('\r\n')
+            if strain in valid_phenotypes:
+                n_strains += 1
+
+    with open(binary_mutation_table, 'r', newline='\n') as file:
+        headers = next(file).rstrip('\r\n').split('\t')
+        feature_names = headers[1:]
+        n_features = len(feature_names)
+        zero_fill = np.fromiter(
+            (not (keep_missing and empty_is_missing(name)) for name in feature_names),
+            dtype=bool, count=n_features,
+        )
+        genotype_matrix = np.zeros((n_strains, n_features), dtype=np.float32)
+        genotype_data: dict[str, int] = {}
+        missing_cells = 0
+        all_missing = ~zero_fill.copy()
+        row_index = 0
+        for line in file:
+            if not line or line in ('\n', '\r\n'):
+                continue
+            rows = line.rstrip('\n').split('\t')
+            strain = rows[0].rstrip('\r')
+            if strain not in valid_phenotypes:
+                continue
+            genotype_data[strain] = row_index
+            values = np.fromiter(map(cell_value, rows[1:]), dtype=np.float32, count=n_features)
+            empty = np.isnan(values)
+            values[empty & zero_fill] = 0.0
+            missing_mask = empty & ~zero_fill
+            missing_cells += int(np.count_nonzero(missing_mask))
+            all_missing &= missing_mask
+            genotype_matrix[row_index] = values
+            row_index += 1
+
+    if row_index != n_strains:
+        genotype_matrix = genotype_matrix[:row_index]
+
+    phenotype_array = np.array(
+        [valid_phenotypes[strain] for strain in genotype_data],
+        dtype=float,
+    )
+    all_missing_columns = int(np.count_nonzero(all_missing)) if row_index > 0 else 0
+    stats = {
+        "total_table_strains": total_table_strains,
+        "missing_columns": int(np.count_nonzero(~zero_fill)),
+        "missing_cells": missing_cells,
+        "all_missing_columns": all_missing_columns,
+    }
+    return feature_names, genotype_data, genotype_matrix, phenotype_array, stats
+
+
 @logger.catch(reraise=True)
 def main(handler: SnakemakeHandler):
     output_file = handler.best_params
@@ -212,107 +322,40 @@ def main(handler: SnakemakeHandler):
         param_grid_low_memory_mode = True
         logger.warning("Activated param_grid_low_memory_mode for XGBoost due to input table size.")
 
-    def _float_with_default(value, default=0.0) -> float:
-        try:
-            return float(value)
-        except (ValueError, TypeError):
-            return default
+    # Load and filter phenotype data first so genotype loading keeps only strains
+    # with valid labels for this antibiotic and species. This guarantees 1:1 row
+    # alignment even when binary_mutation_table contains rows from other species.
+    valid_phenotypes, total_phenotype_strains, strains_to_be_skipped = load_valid_phenotypes(
+        phenotype_table, antibiotic
+    )
+    logger.info(
+        f"Loaded phenotype table with {total_phenotype_strains} strains; "
+        f"valid labels for '{antibiotic}': {len(valid_phenotypes)}, "
+        f"skipped (missing/code-2): {len(strains_to_be_skipped)}"
+    )
+    if strains_to_be_skipped:
+        logger.debug(
+            f"Example skipped strains (up to 10): {', '.join(strains_to_be_skipped[:10])}"
+        )
 
     # Load genotype data straight into a float32 matrix. The table can have
     # millions of feature columns, and a dict of Python lists of strings and floats
     # needed an order of magnitude more memory. XGBoost and sklearn tree models
     # use float32 internally, so model results are unchanged.
-    # genotype_data maps each strain to its row in genotype_matrix.
-    # Rows are split on '\n' and cells on tabs only. Some upstream tables had
-    # CRLF line endings, leaving '\r' inside cells; csv.reader and text-mode line
-    # iteration treat that as a row break. float() ignores the '\r'.
     # Empty cells are 0 (SNP and GPA list present features only), except in
     # panproteome log-odds columns, where they are missing values (NaN): the
     # strain lacks the gene or matched no scored path (feature_cells.py).
     # XGBoost treats NaN as missing; other model types get 0 there as before.
     keep_missing = model_type == "xgb"
-    with open(binary_mutation_table, 'rb') as file:
-        n_strains = sum(1 for _ in file) - 1
-    with open(binary_mutation_table, 'r', newline='\n') as file:
-        headers = next(file).rstrip('\r\n').split('\t')
-        feature_names = headers[1:]
-        zero_fill = np.fromiter(
-            (not (keep_missing and empty_is_missing(name)) for name in feature_names),
-            dtype=bool, count=len(feature_names),
-        )
-        genotype_matrix = np.zeros((n_strains, len(feature_names)), dtype=np.float32)
-        genotype_data = {}
-        missing_cells = 0
-        for row_index, line in enumerate(file):
-            rows = line.rstrip('\n').split('\t')
-            genotype_data[rows[0]] = row_index
-            values = np.fromiter(map(cell_value, rows[1:]), dtype=np.float32, count=len(feature_names))
-            empty = np.isnan(values)
-            values[empty & zero_fill] = 0.0
-            missing_cells += int(np.count_nonzero(empty & ~zero_fill))
-            genotype_matrix[row_index] = values
-    logger.info(
-        f"Loaded genotype table with {len(genotype_data)} strains and {len(feature_names)} features; "
-        f"{int(np.count_nonzero(~zero_fill))} columns keep empty cells as missing ({missing_cells} cells)"
+    feature_names, strain_to_index, genotype_array, phenotype_array, load_stats = load_aligned_genotypes(
+        binary_mutation_table, valid_phenotypes, keep_missing=keep_missing
     )
-
-    # Load phenotype data
-    with open(phenotype_table, 'r') as file:
-        reader = csv.reader(file, delimiter='\t')
-        headers = next(reader)
-        phenotype_data = {rows[0]: rows[1:] for rows in reader}
-
-    logger.info(f"Loaded phenotype table with {len(phenotype_data)} strains")
-
-    phenotype_data = {strain: phenotypes for strain, phenotypes in phenotype_data.items() if strain in genotype_data}
     logger.info(
-        f"After genotype/phenotype intersection: {len(phenotype_data)} strains retained"
+        f"Loaded genotype table: {len(strain_to_index)}/{load_stats['total_table_strains']} strains retained "
+        f"after phenotype intersection, {len(feature_names)} features; "
+        f"{load_stats['missing_columns']} columns keep empty cells as missing "
+        f"({load_stats['missing_cells']} cells, {load_stats['all_missing_columns']} all-missing columns)"
     )
-
-    # Filter strains based on antibiotic resistance
-    antibiotic_index = headers.index(antibiotic)-1
-    logger.info(
-        f"Filtering for antibiotic '{antibiotic}' using phenotype index {antibiotic_index} (excluding value '2')"
-    )
-    strains_to_be_skipped = [
-        strain
-        for strain, phenotypes in phenotype_data.items()
-        if len(phenotypes) > antibiotic_index and (phenotypes[antibiotic_index] is None or phenotypes[antibiotic_index] == "2")
-    ]
-    logger.info(f"Identified {len(strains_to_be_skipped)} strains to be skipped")
-    if strains_to_be_skipped:
-        logger.debug(
-            f"Example skipped strains (up to 10): {', '.join(strains_to_be_skipped[:10])}"
-        )
-    pre_filter_genotype_count = len(genotype_data)
-    pre_filter_phenotype_count = len(phenotype_data)
-    genotype_data = {strain: genotypes for strain, genotypes in genotype_data.items() if strain not in strains_to_be_skipped}
-    phenotype_data = {strain: phenotypes for strain, phenotypes in phenotype_data.items() if strain not in strains_to_be_skipped}
-    logger.info(
-        "After skipping ambiguous strains: "
-        f"genotype {pre_filter_genotype_count}->{len(genotype_data)}, "
-        f"phenotype {pre_filter_phenotype_count}->{len(phenotype_data)}"
-    )
-
-    # Reorder phenotype_data according to the order of keys in genotype_data
-    ordered_phenotype_data = {strain: phenotype_data[strain] for strain in genotype_data if strain in phenotype_data}
-
-    phenotype_data = ordered_phenotype_data
-    logger.info(
-        f"Post-reorder dataset sizes: genotype={len(genotype_data)} strains, phenotype={len(phenotype_data)} strains"
-    )
-
-    strain_to_index = {strain: idx for idx, strain in enumerate(genotype_data.keys())}
-
-    # Convert data to numpy arrays for machine learning; avoid copying the
-    # genotype matrix when no strain was dropped.
-    kept_rows = np.fromiter(genotype_data.values(), dtype=np.intp, count=len(genotype_data))
-    if np.array_equal(kept_rows, np.arange(genotype_matrix.shape[0])):
-        genotype_array = genotype_matrix
-    else:
-        genotype_array = genotype_matrix[kept_rows]
-    del genotype_matrix
-    phenotype_array = np.array([_float_with_default(phenotypes[antibiotic_index]) for phenotypes in phenotype_data.values()])
     logger.info(
         f"Prepared arrays: genotype_array shape={genotype_array.shape}, phenotype_array shape={phenotype_array.shape}"
     )
@@ -401,6 +444,12 @@ def main(handler: SnakemakeHandler):
         logger.info(f"Explicit split complete: train={X_train.shape}, test={X_test.shape}")
         logger.info(
             f"Mapped strain counts: train={len(train_strains_to_be_used)}/{len(train)}, test={len(test_strains_to_be_used)}/{len(test)}"
+        )
+
+    if X_train.shape[0] == 0 or X_test.shape[0] == 0:
+        raise ValueError(
+            f"Empty split after aligning genotype and phenotype tables: "
+            f"train={X_train.shape[0]}, test={X_test.shape[0]}."
         )
 
     
