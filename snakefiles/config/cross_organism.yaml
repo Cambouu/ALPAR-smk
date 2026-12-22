@@ -1,0 +1,39 @@
+# Cross-organism GPA + panproteome experiment configuration.
+# Reuses existing per-species Prokka combined proteins, phenotype tables,
+# and DataSAIL splits under <output_root>/<species>/ and writes all shared
+# outputs and per-species models under <cross_output_dir>/.
+
+output_root: "/home/joca00004/out2"
+cross_output_dir: "/home/joca00004/out2/cross_organism"
+env_dir: ""
+container_format: "docker://docker.io/cambouu/alpar-smk-{0}"
+
+# Species pooled into joint CD-HIT clustering.
+cross_species:
+  - Escherichia_coli
+  - Acinetobacter_baumannii
+  - Klebsiella_pneumoniae
+
+# Shared antibiotic groups for pooled PanPA graphs and pooled log-odds ratios.
+# Maps group_name -> {species: species_antibiotic_column_and_datasail_dir}.
+# Note: ampicillin_paired deliberately pairs E. coli ampicillin with
+# A. baumannii ampicillin_sulbactam for the cross-organism experiment.
+cross_antibiotic_groups:
+  ciprofloxacin:
+    Escherichia_coli: ciprofloxacin
+    Acinetobacter_baumannii: ciprofloxacin
+  cefepime:
+    Escherichia_coli: cefepime
+    Klebsiella_pneumoniae: cefepime
+  ampicillin_paired:
+    Escherichia_coli: ampicillin
+    Acinetobacter_baumannii: ampicillin_sulbactam
+
+cdhit_seq_identity: 0.7
+pangenome_shards: 4
+
+# XGBoost resources per model (each species trains its own model on its split).
+ml_mem_mb: 256000
+ml_parallel_fits: 2
+ml_param_grid_low_memory_mode: True
+ml_important_feature_limit: -1

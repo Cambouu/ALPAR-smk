@@ -64,6 +64,7 @@ schedd.act(htcondor.JobAction.Remove, [f"{probe_id}.0"])
 print("Scheduler query, history, submission and cancellation checks passed.", flush=True)
 
 args = json.loads((run / "snakemake-args.json").read_text())
+profile_rel = (run / "profile").read_text().strip() if (run / "profile").is_file() else "snakefiles/profiles/htcondor-containers/profile.v9+.yaml"
 source_cache = run / "runtime-source-cache"
 source_cache.mkdir(exist_ok=True)
 deployment_cache = run / "apptainer-cache"
@@ -81,7 +82,7 @@ sys.argv[0] = "snakemake"
 sys.exit(main())
 """
 command = [sys.executable, "-u", "-c", bootstrap,
-           "--profile", str(run / "src/snakefiles/profiles/htcondor-containers/profile.v9+.yaml"),
+           "--profile", str(run / "src" / profile_rel),
            "--runtime-source-cache-path", str(source_cache),
            "--apptainer-prefix", str(deployment_cache),
            "--rerun-incomplete", *args]
@@ -109,6 +110,7 @@ runs_dir=${ALPAR_RUNS_DIR:-/home/joca00004/runs}
 snakemake_python=${ALPAR_SNAKEMAKE_PYTHON:-/home/joca00004/.venvs/snakemake-htcondor/bin/python}
 controller_image=${ALPAR_CONTROLLER_IMAGE:-docker.io/python:3.11-bookworm}
 controller_memory=${ALPAR_CONTROLLER_MEMORY:-16GB}
+profile_rel=${ALPAR_PROFILE:-snakefiles/profiles/htcondor-containers/profile.v9+.yaml}
 # Snakemake state (metadata, incomplete markers, locks) shared by every run
 # that writes to the same output directory.
 state_dir=${ALPAR_STATE_DIR:-/home/joca00004/snakemake-state/out}
@@ -164,6 +166,7 @@ for legacy in "$runs_dir"/*/src/.snakemake/metadata; do
 done
 ln -s "$state_dir" "$run_dir/src/.snakemake"
 printf '%s\n' "$commit" > "$run_dir/commit"
+printf '%s\n' "$profile_rel" > "$run_dir/profile"
 cp -- "$(readlink -f -- "$0")" "$run_dir/run-alpar.sh"
 sha256sum "$run_dir/run-alpar.sh" > "$run_dir/launcher.sha256"
 printf '%s\n' "$snakemake_python" > "$run_dir/source-python"
