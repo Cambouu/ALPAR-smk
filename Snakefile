@@ -123,6 +123,7 @@ include: SNAKEFILES_DIR / "datasail.smk"
 include: SNAKEFILES_DIR / "snp.smk"
 include: SNAKEFILES_DIR / "gene_presence_absence.smk"
 include: SNAKEFILES_DIR / "pangenome.smk"
+include: SNAKEFILES_DIR / "gramtools.smk"
 include: SNAKEFILES_DIR / "feature_table.smk"
 
 # Analysis

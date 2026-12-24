@@ -1,0 +1,12 @@
+name: alpar-smk-gramtools
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - bedtools
+  - python=3.8
+# Note: The HTCondor Docker image (snakefiles/containers/gramtools.Dockerfile)
+# derives directly from official quay.io/iqballab/gramtools:v1.10.0 (which
+# bundles compiled C++ libgramtools, Python gramtools v1.10.0, and compatible
+# make_prg 0.2.0) and adds bedtools plus /opt/snakemake (9.26.1).

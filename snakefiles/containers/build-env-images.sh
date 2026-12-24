@@ -64,23 +64,29 @@ resolve_env_file() {
 
 build_one() {
     local env_file="$1"
-    local env_basename env_name image_repository image
+    local env_basename env_name env_key image_repository image dockerfile
 
     env_basename="$(basename "${env_file}")"
     env_name="${env_basename%.yaml}"
+    env_key="${env_name#alpar-smk-}"
     image_repository="${env_name}"
     if [[ -n "${IMAGE_NAMESPACE}" ]]; then
         image_repository="${IMAGE_NAMESPACE%/}/${image_repository}"
     fi
     image="${image_repository}:${IMAGE_TAG}"
 
-    printf '\nBuilding %s from %s\n' "${image}" "${env_file#"${REPO_ROOT}/"}"
+    dockerfile="${DOCKERFILE}"
+    if [[ -f "${SCRIPT_DIR}/${env_key}.Dockerfile" ]]; then
+        dockerfile="${SCRIPT_DIR}/${env_key}.Dockerfile"
+    fi
+
+    printf '\nBuilding %s from %s (%s)\n' "${image}" "${env_file#"${REPO_ROOT}/"}" "${dockerfile#"${REPO_ROOT}/"}"
     docker build \
         --platform "${PLATFORM}" \
         --build-arg "ENV_FILE=${env_file#"${REPO_ROOT}/"}" \
         --build-arg "ENV_NAME=${env_name}" \
         --build-arg "SNAKEMAKE_VERSION=${SNAKEMAKE_VERSION}" \
-        --file "${DOCKERFILE}" \
+        --file "${dockerfile}" \
         --tag "${image}" \
         "${REPO_ROOT}"
 

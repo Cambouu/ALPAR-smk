@@ -43,6 +43,14 @@ EXPECTED_ENVIRONMENTS = {
     "bubble_features": "python313",
     "panpa_align": "panpa-vcf",
     "gaf_lor_features": "python313",
+    "combine_ffn_with_flanks": "python313",
+    "split_cluster_fasta_gramtools": "python313",
+    "cluster_fasta_splits_gramtools": "python313",
+    "shard_gramtools_clusters": "python313",
+    "align_gramtools_clusters": "mafft",
+    "gramtools_build_chunk": "gramtools",
+    "gramtools_genotype_chunk": "gramtools",
+    "jvcf_to_features": "python313",
     "pivot_merged_features_miller": "miller",
     "pivot_split_features_miller": "miller",
     "prps_runner": "prps",
@@ -72,6 +80,7 @@ def image_tag(key):
 PANGENOME_SHARD_RULES = {
     "align_clusters", "panpa_build_gfa", "bubblegun_runner",
     "bubble_features", "panpa_align", "gaf_lor_features",
+    "align_gramtools_clusters", "gramtools_build_chunk", "gramtools_genotype_chunk",
 }
 
 
@@ -102,7 +111,7 @@ class WorkflowContainersTest(unittest.TestCase):
             rules = {rule.name: rule for rule in workflow.rules}
             env_rules = {name for name, rule in rules.items() if rule.conda_env}
             self.assertEqual(env_rules, set(EXPECTED_ENVIRONMENTS))
-            self.assertEqual(len(env_rules), 41)
+            self.assertEqual(len(env_rules), 49)
             for name, key in EXPECTED_ENVIRONMENTS.items():
                 with self.subTest(rule=name):
                     self.assertEqual(
@@ -136,7 +145,7 @@ class WorkflowContainersTest(unittest.TestCase):
 
     def test_general_purpose_container_is_inherited(self):
         with self.workflow() as workflow:
-            self.assertEqual(len(workflow.rules), 66)
+            self.assertEqual(len(workflow.rules), 75)
             for rule in workflow.rules:
                 if not rule.conda_env:
                     self.assertEqual(

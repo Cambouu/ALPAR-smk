@@ -28,11 +28,15 @@ container_format: "docker://docker.io/cambouu/alpar-smk-{0}"
 # Prokka genus database name; empty = first part of species (Escherichia, Acinetobacter).
 genus: ""
 # Feature families merged into each named model table: snp (Snippy), gpa (CD-HIT
-# gene presence/absence), panproteome (PanPA bubble log-odds features).
+# gene presence/absence), panproteome (PanPA bubble log-odds features),
+# jvcf (Gramtools hierarchical HAPG binary site features).
 feature_sets:
   snp_gpa: [snp, gpa]
   snp_gpa_panproteome: [snp, gpa, panproteome]
   gpa_panproteome: [gpa, panproteome]
+  gpa: [gpa]
+  jvcf: [jvcf]
+  gpa_jvcf: [gpa, jvcf]
 # Tables built and models trained; the first one also feeds PRPS and GWAS.
 ml_feature_sets: [snp_gpa]
 gpa_method: "cd-hit"
@@ -41,6 +45,20 @@ gpa_method: "cd-hit"
 # that runs its clusters in parallel (2 antibiotics x 2 shards = 4 jobs per
 # rule; 8 shards over all strains took about 2 min per job).
 pangenome_shards: 2
+# Gramtools jVCF workflow parameters (train-only PRGs per antibiotic).
+gramtools_cds_flank_bp: 150
+gramtools_read_length: 150
+gramtools_read_step: 7
+gramtools_min_cluster_strains: 2
+gramtools_chunks: 16
+gramtools_sample_batches: 2
+gramtools_max_nesting: 5
+gramtools_min_match_length: 7
+gramtools_kmer_size: 10
+jvcf_min_count: 1
+jvcf_min_af: 0.0
+jvcf_include_flank_sites: False
+jvcf_require_pass: True
 # Memory budget (MB) for combined_ml, split equally between antibiotics. The
 # 1,868 x 1.12M float32 feature matrix is 8.4 GB; with split copies and XGBoost's
 # DMatrix each job needs well over 64 GB (ampicillin alone used 47 GB).

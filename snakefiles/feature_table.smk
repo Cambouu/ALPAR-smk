@@ -14,10 +14,11 @@ FEATURE_FAMILY_TABLES = {
         rules.merge_bubble_features.output[0],
         rules.merge_bubble_features_test.output[0],
     ],
+    "jvcf": lambda: [rules.jvcf_to_features.output.features],
 }
 # Keep training-dependent tables under <set>/datasail/ and retain the
 # existing <set>/ paths for tables independent of the split.
-SPLIT_FAMILIES = {"panproteome"}
+SPLIT_FAMILIES = {"panproteome", "jvcf"}
 
 for _set, _families in FEATURE_SETS.items():
     for _family in _families:

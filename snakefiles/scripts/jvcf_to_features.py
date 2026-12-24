@@ -1,0 +1,358 @@
+"""Convert chunked Gramtools jVCF calls into ALPAR long-format binary HAPG features.
+
+For every site in every chunk:
+- ``HAPG == 0`` (reference branch) -> ``0``
+- ``HAPG >= 1`` (any alternate branch) -> ``1``
+- ``HAPG == -1`` (null / incompatible parent branch in Child_Map), ``DP <= 0``
+  (absent gene), or failed ``FILTER`` (when ``require_pass`` is True) -> omitted
+  from the long TSV so ``long_to_wide.sh`` leaves an empty cell and
+  ``feature_cells.py`` / ``combined_ml.py`` passes ``NaN`` to XGBoost.
+
+All site filtering (dropping constant sites and optional ``min_count`` /
+``min_af`` cutoffs) is computed strictly on the DataSAIL training strains.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+from collections import Counter, defaultdict
+from contextlib import suppress
+from pathlib import Path
+from typing import Annotated
+
+from loguru import logger
+from pydantic import BaseModel, BeforeValidator, Field, FilePath, NonNegativeFloat, PositiveInt
+
+with suppress(ImportError):
+    from snakemake.script import snakemake
+
+from scripts._commons import force_new_file
+
+_CLUSTER_NUM = re.compile(r"^Cluster_(\d+)$")
+
+
+class JvcfToFeaturesHandler(BaseModel):
+    calls_files: list[FilePath]
+    site_meta_files: list[FilePath]
+    cluster_refs_files: list[FilePath]
+    cds_flank_index: FilePath
+    train_list: FilePath
+    test_list: FilePath
+    output_features: Path
+    output_annotations: Path
+    output_summary: Path
+    log_file: Annotated[Path, BeforeValidator(force_new_file)]
+    min_count: PositiveInt = Field(default=1)
+    min_af: NonNegativeFloat = Field(default=0.0)
+    include_flank_sites: bool = False
+    require_pass: bool = True
+
+
+def load_strain_set(path: Path) -> set[str]:
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+
+
+def load_cds_flank_index(path: Path) -> dict[str, tuple[int, int, int]]:
+    """Map ``gene_id -> (flank_left, cds_len, flank_right)``."""
+    index: dict[str, tuple[int, int, int]] = {}
+    with path.open("r", encoding="utf-8") as handle:
+        header = next(handle, None)
+        if header is None:
+            return index
+        for line in handle:
+            parts = line.rstrip("\r\n").split("\t")
+            if len(parts) < 4:
+                continue
+            index[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]))
+    return index
+
+
+def load_cluster_refs(path: Path) -> dict[str, tuple[str, int]]:
+    """Map ``cluster_name -> (ref_gene_id, ref_len)``."""
+    refs: dict[str, tuple[str, int]] = {}
+    with path.open("r", encoding="utf-8") as handle:
+        header = next(handle, None)
+        if header is None:
+            return refs
+        for line in handle:
+            parts = line.rstrip("\r\n").split("\t")
+            if len(parts) < 3:
+                continue
+            refs[parts[0]] = (parts[1], int(parts[2]))
+    return refs
+
+
+def parse_cluster_number(seg_name: str) -> int:
+    match = _CLUSTER_NUM.fullmatch(seg_name)
+    if match is None:
+        raise ValueError(f"Expected SEG name 'Cluster_<id>', got {seg_name!r}")
+    return int(match.group(1))
+
+
+def group_files_by_chunk(
+    calls_files: list[Path],
+    site_meta_files: list[Path],
+    cluster_refs_files: list[Path],
+) -> list[tuple[str, Path, Path, list[Path]]]:
+    """Group inputs by chunk ID (4-digit directory/file stem)."""
+    refs_by_chunk: dict[str, Path] = {}
+    for p in cluster_refs_files:
+        # Expected path: .../build/<chunk>/cluster_refs.tsv or <chunk>_cluster_refs.tsv
+        chunk = p.parent.name if p.name == "cluster_refs.tsv" else p.stem.split("_")[0]
+        refs_by_chunk[chunk] = p
+
+    meta_by_chunk: dict[str, Path] = {}
+    for p in site_meta_files:
+        # Expected path: .../genotype/<chunk>/batch_<batch>/site_meta.json
+        chunk = p.parent.parent.name if p.parent.name.startswith("batch_") else p.parent.name
+        if chunk not in meta_by_chunk:
+            meta_by_chunk[chunk] = p
+
+    calls_by_chunk: dict[str, list[Path]] = defaultdict(list)
+    for p in calls_files:
+        chunk = p.parent.parent.name if p.parent.name.startswith("batch_") else p.parent.name
+        calls_by_chunk[chunk].append(p)
+
+    chunks = sorted(refs_by_chunk)
+    grouped: list[tuple[str, Path, Path, list[Path]]] = []
+    for chunk in chunks:
+        if chunk not in meta_by_chunk:
+            raise ValueError(f"Missing site_meta.json for chunk {chunk}")
+        grouped.append(
+            (chunk, refs_by_chunk[chunk], meta_by_chunk[chunk], sorted(calls_by_chunk[chunk]))
+        )
+    return grouped
+
+
+@logger.catch(reraise=True)
+def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
+    train_set = load_strain_set(handler.train_list)
+    test_set = load_strain_set(handler.test_list)
+    all_strains = train_set | test_set
+    flank_index = load_cds_flank_index(handler.cds_flank_index)
+
+    grouped_chunks = group_files_by_chunk(
+        handler.calls_files, handler.site_meta_files, handler.cluster_refs_files
+    )
+
+    handler.output_features.parent.mkdir(parents=True, exist_ok=True)
+    handler.output_annotations.parent.mkdir(parents=True, exist_ok=True)
+    handler.output_summary.parent.mkdir(parents=True, exist_ok=True)
+
+    stats = Counter()
+    nesting_counts = Counter()
+
+    with (
+        handler.output_features.open("w", encoding="utf-8") as feat_out,
+        handler.output_annotations.open("w", encoding="utf-8") as ann_out,
+    ):
+        ann_out.write(
+            "feature_id\tchunk\tcluster_id\tref_gene_id\tsite_idx\tpos\tin_cds\t"
+            "nesting_level\tparent_site\tparent_hapg\tref_allele\t"
+            "train_n0\ttrain_n1\ttrain_null\ttest_n0\ttest_n1\ttest_null\n"
+        )
+
+        for chunk, refs_path, meta_path, batch_call_paths in grouped_chunks:
+            cluster_refs = load_cluster_refs(refs_path)
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            sites = meta.get("sites", [])
+            num_sites = len(sites)
+            if num_sites == 0:
+                logger.info("Chunk {}: 0 sites, skipping.", chunk)
+                continue
+
+            # Pre-compute site CDS eligibility so we only buffer calls for candidate sites.
+            site_info: dict[int, tuple[int, str, int, bool, int, int, int, str]] = {}
+            for site in sites:
+                stats["total_raw_sites"] += 1
+                s_idx = int(site["site_idx"])
+                seg = str(site["seg"])
+                pos = int(site["pos"])
+                nest_lvl = int(site["nesting_level"])
+                parent_site = int(site["parent_site"])
+                parent_hapg = int(site["parent_hapg"])
+                ref_allele = str(site.get("ref_allele", ""))
+                cluster_id = parse_cluster_number(seg)
+
+                ref_gene_id, _ = cluster_refs.get(seg, ("", 0))
+                flank_left, cds_len, _ = flank_index.get(ref_gene_id, (0, 10**9, 0))
+                in_cds = flank_left < pos <= (flank_left + cds_len)
+
+                if not handler.include_flank_sites and not in_cds:
+                    stats["skipped_flank_sites"] += 1
+                    continue
+
+                site_info[s_idx] = (
+                    cluster_id,
+                    ref_gene_id,
+                    pos,
+                    in_cds,
+                    nest_lvl,
+                    parent_site,
+                    parent_hapg,
+                    ref_allele,
+                )
+
+            if not site_info:
+                logger.info("Chunk {}: 0 candidate sites after flank filter.", chunk)
+                continue
+
+            # Buffer valid binary (0/1) calls per candidate site for this single chunk.
+            # Missing / null / zero-cov / failed-filter calls are simply not stored (omitted -> NaN).
+            site_calls: dict[int, dict[str, int]] = {s_idx: {} for s_idx in site_info}
+
+            for calls_path in batch_call_paths:
+                with gzip.open(calls_path, "rt", encoding="utf-8") as gz_in:
+                    header = next(gz_in, None)
+                    if header is None:
+                        continue
+                    for line in gz_in:
+                        parts = line.rstrip("\r\n").split("\t")
+                        if len(parts) < 5:
+                            continue
+                        strain = parts[0]
+                        if strain not in all_strains:
+                            continue
+                        s_idx = int(parts[1])
+                        if s_idx not in site_calls:
+                            continue
+                        hapg = int(parts[2])
+                        filter_pass = int(parts[3])
+                        dp = int(parts[4])
+
+                        if hapg < 0 or dp <= 0:
+                            continue
+                        if handler.require_pass and filter_pass == 0:
+                            continue
+
+                        site_calls[s_idx][strain] = 0 if hapg == 0 else 1
+
+            chunk_kept = 0
+            for s_idx in sorted(site_info):
+                (
+                    cluster_id,
+                    ref_gene_id,
+                    pos,
+                    in_cds,
+                    nest_lvl,
+                    parent_site,
+                    parent_hapg,
+                    ref_allele,
+                ) = site_info[s_idx]
+                calls_map = site_calls[s_idx]
+
+                train_n0 = 0
+                train_n1 = 0
+                for strain in train_set:
+                    val = calls_map.get(strain)
+                    if val == 0:
+                        train_n0 += 1
+                    elif val == 1:
+                        train_n1 += 1
+
+                train_called = train_n0 + train_n1
+                train_null = len(train_set) - train_called
+
+                if train_n0 == 0 or train_n1 == 0:
+                    stats["skipped_constant_or_uncalled"] += 1
+                    continue
+
+                if train_n0 < handler.min_count or train_n1 < handler.min_count:
+                    stats["skipped_min_count"] += 1
+                    continue
+
+                if handler.min_af > 0.0:
+                    minor_af = min(train_n0, train_n1) / train_called
+                    if minor_af < handler.min_af:
+                        stats["skipped_min_af"] += 1
+                        continue
+
+                test_n0 = 0
+                test_n1 = 0
+                for strain in test_set:
+                    val = calls_map.get(strain)
+                    if val == 0:
+                        test_n0 += 1
+                    elif val == 1:
+                        test_n1 += 1
+                test_null = len(test_set) - (test_n0 + test_n1)
+
+                feature_id = f"jvcf_C{cluster_id}_S{s_idx}_L{nest_lvl}"
+                for strain in sorted(calls_map):
+                    feat_out.write(f"{strain}\t{feature_id}\t{calls_map[strain]}\n")
+                    stats["emitted_rows"] += 1
+
+                ref_allele_trunc = ref_allele if len(ref_allele) <= 80 else ref_allele[:77] + "..."
+                ann_out.write(
+                    f"{feature_id}\t{chunk}\t{cluster_id}\t{ref_gene_id}\t{s_idx}\t{pos}\t"
+                    f"{int(in_cds)}\t{nest_lvl}\t{parent_site}\t{parent_hapg}\t"
+                    f"{ref_allele_trunc}\t{train_n0}\t{train_n1}\t{train_null}\t"
+                    f"{test_n0}\t{test_n1}\t{test_null}\n"
+                )
+                chunk_kept += 1
+                stats["retained_features"] += 1
+                nesting_counts[nest_lvl] += 1
+                stats["total_train_null_cells"] += train_null
+                stats["total_test_null_cells"] += test_null
+
+            logger.info(
+                "Chunk {}: {} raw sites -> {} retained jVCF features.",
+                chunk,
+                num_sites,
+                chunk_kept,
+            )
+
+    with handler.output_summary.open("w", encoding="utf-8") as sum_out:
+        sum_out.write("metric\tvalue\n")
+        sum_out.write(f"train_strains\t{len(train_set)}\n")
+        sum_out.write(f"test_strains\t{len(test_set)}\n")
+        for key in (
+            "total_raw_sites",
+            "skipped_flank_sites",
+            "skipped_constant_or_uncalled",
+            "skipped_min_count",
+            "skipped_min_af",
+            "retained_features",
+            "emitted_rows",
+            "total_train_null_cells",
+            "total_test_null_cells",
+        ):
+            sum_out.write(f"{key}\t{stats[key]}\n")
+        for lvl in sorted(nesting_counts):
+            sum_out.write(f"retained_level_{lvl}\t{nesting_counts[lvl]}\n")
+
+    logger.info(
+        "Finished jVCF feature extraction: {} retained features ({} emitted long rows; levels={}).",
+        stats["retained_features"],
+        stats["emitted_rows"],
+        dict(sorted(nesting_counts.items())),
+    )
+
+
+if __name__ == "__main__":
+    handler = JvcfToFeaturesHandler(
+        calls_files=[Path(p) for p in snakemake.input["calls"]],
+        site_meta_files=[Path(p) for p in snakemake.input["site_meta"]],
+        cluster_refs_files=[Path(p) for p in snakemake.input["cluster_refs"]],
+        cds_flank_index=Path(snakemake.input["cds_flank_index"]),
+        train_list=Path(snakemake.input["train"]),
+        test_list=Path(snakemake.input["test"]),
+        output_features=Path(snakemake.output["features"]),
+        output_annotations=Path(snakemake.output["annotations"]),
+        output_summary=Path(snakemake.output["summary"]),
+        log_file=Path(snakemake.log[0]),
+        min_count=int(snakemake.params["min_count"]),
+        min_af=float(snakemake.params["min_af"]),
+        include_flank_sites=bool(snakemake.params["include_flank_sites"]),
+        require_pass=bool(snakemake.params["require_pass"]),
+    )
+    handler.log_file.parent.mkdir(parents=True, exist_ok=True)
+    logger.remove()
+    logger.add(handler.log_file, backtrace=True, diagnose=True, enqueue=True)
+    jvcf_to_features(handler)

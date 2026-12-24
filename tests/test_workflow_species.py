@@ -79,6 +79,21 @@ class WorkflowSpeciesTest(unittest.TestCase):
                     pangenome / "datasail" / "ciprofloxacin" / "bubble_features_train.tsv",
                     pangenome / "datasail" / "ciprofloxacin" / "bubble_features_test.tsv",
                 ])
+                gpa_only = families("gpa")
+                self.assertEqual(gpa_only, [snp_gpa[1]])
+                gpa_jvcf = families("gpa_jvcf")
+                self.assertEqual(gpa_jvcf, [
+                    snp_gpa[1],
+                    root / "out2" / SPECIES / "gramtools" / "datasail" / "ciprofloxacin" / "jvcf_features.tsv",
+                ])
+                self.assertEqual(
+                    Path(workflow.globals["model_table"]("gpa_jvcf")),
+                    root / "out2" / SPECIES / "feature_table" / "gpa_jvcf" / "datasail" / "merged_table_pivot_{antibiotic}.tsv",
+                )
+                self.assertEqual(
+                    Path(workflow.globals["model_table"]("gpa")),
+                    root / "out2" / SPECIES / "feature_table" / "gpa" / "merged_table_pivot_{antibiotic}.tsv",
+                )
                 self.assertEqual(workflow.globals["ML_FEATURE_SETS"], ["snp_gpa"])
 
     def test_unknown_ml_feature_set_is_rejected(self):
