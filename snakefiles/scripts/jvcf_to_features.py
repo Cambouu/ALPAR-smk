@@ -56,7 +56,9 @@ def load_strain_set(path: Path) -> set[str]:
     }
 
 
-def load_cds_flank_index(path: Path) -> dict[str, tuple[int, int, int]]:
+def load_cds_flank_index(
+    path: Path, needed_genes: set[str] | None = None
+) -> dict[str, tuple[int, int, int]]:
     """Map ``gene_id -> (flank_left, cds_len, flank_right)``."""
     index: dict[str, tuple[int, int, int]] = {}
     with path.open("r", encoding="utf-8") as handle:
@@ -64,10 +66,13 @@ def load_cds_flank_index(path: Path) -> dict[str, tuple[int, int, int]]:
         if header is None:
             return index
         for line in handle:
+            gene_id = line.split("\t", 1)[0]
+            if needed_genes is not None and gene_id not in needed_genes:
+                continue
             parts = line.rstrip("\r\n").split("\t")
             if len(parts) < 4:
                 continue
-            index[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]))
+            index[gene_id] = (int(parts[1]), int(parts[2]), int(parts[3]))
     return index
 
 
@@ -143,11 +148,14 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
     train_set = load_strain_set(handler.train_list)
     test_set = load_strain_set(handler.test_list)
     all_strains = train_set | test_set
-    flank_index = load_cds_flank_index(handler.cds_flank_index)
-
     grouped_chunks = group_files_by_chunk(
         handler.calls_files, handler.site_meta_files, handler.cluster_refs_files
     )
+    needed_genes: set[str] = set()
+    for _, refs_path, _, _ in grouped_chunks:
+        for ref_gene_id, _ in load_cluster_refs(refs_path).values():
+            needed_genes.add(ref_gene_id)
+    flank_index = load_cds_flank_index(handler.cds_flank_index, needed_genes=needed_genes)
 
     handler.output_features.parent.mkdir(parents=True, exist_ok=True)
     handler.output_annotations.parent.mkdir(parents=True, exist_ok=True)
