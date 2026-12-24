@@ -147,7 +147,11 @@ def group_files_by_chunk(
 def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
     train_set = load_strain_set(handler.train_list)
     test_set = load_strain_set(handler.test_list)
-    all_strains = train_set | test_set
+    all_strains_sorted = sorted(train_set | test_set)
+    n_strains = len(all_strains_sorted)
+    strain_to_idx = {s: i for i, s in enumerate(all_strains_sorted)}
+    train_indices = [strain_to_idx[s] for s in sorted(train_set)]
+    test_indices = [strain_to_idx[s] for s in sorted(test_set)]
     grouped_chunks = group_files_by_chunk(
         handler.calls_files, handler.site_meta_files, handler.cluster_refs_files
     )
@@ -248,9 +252,13 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
                 logger.info("Chunk {}: 0 candidate sites after flank filter.", chunk)
                 continue
 
-            # Buffer valid binary (0/1) calls per candidate site for this single chunk.
-            # Missing / null / zero-cov / failed-filter calls are simply not stored (omitted -> NaN).
-            site_calls: dict[int, dict[str, int]] = {s_idx: {} for s_idx in site_info}
+            # Buffer valid binary (0/1) calls per candidate site in compact bytearrays
+            # (0=ref, 1=alt, 255=null/uncalled/failed-filter -> omitted -> NaN in wide table).
+            missing_template = b"\xff" * n_strains
+            site_calls: dict[int, bytearray] = {
+                s_idx: bytearray(missing_template) for s_idx in site_info
+            }
+            require_pass = handler.require_pass
 
             for calls_path in batch_call_paths:
                 with gzip.open(calls_path, "rt", encoding="utf-8") as gz_in:
@@ -261,22 +269,21 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
                         parts = line.rstrip("\r\n").split("\t")
                         if len(parts) < 5:
                             continue
-                        strain = parts[0]
-                        if strain not in all_strains:
+                        st_idx = strain_to_idx.get(parts[0])
+                        if st_idx is None:
                             continue
-                        s_idx = int(parts[1])
-                        if s_idx not in site_calls:
+                        row = site_calls.get(int(parts[1]))
+                        if row is None:
                             continue
                         hapg = int(parts[2])
-                        filter_pass = int(parts[3])
-                        dp = int(parts[4])
-
-                        if hapg < 0 or dp <= 0:
+                        if hapg < 0:
                             continue
-                        if handler.require_pass and filter_pass == 0:
+                        if require_pass and parts[3] == "0":
+                            continue
+                        if int(parts[4]) <= 0:
                             continue
 
-                        site_calls[s_idx][strain] = 0 if hapg == 0 else 1
+                        row[st_idx] = 0 if hapg == 0 else 1
 
             chunk_kept = 0
             for s_idx in sorted(site_info):
@@ -290,19 +297,19 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
                     parent_hapg,
                     ref_allele,
                 ) = site_info[s_idx]
-                calls_map = site_calls[s_idx]
+                row = site_calls[s_idx]
 
                 train_n0 = 0
                 train_n1 = 0
-                for strain in train_set:
-                    val = calls_map.get(strain)
+                for idx in train_indices:
+                    val = row[idx]
                     if val == 0:
                         train_n0 += 1
                     elif val == 1:
                         train_n1 += 1
 
                 train_called = train_n0 + train_n1
-                train_null = len(train_set) - train_called
+                train_null = len(train_indices) - train_called
 
                 if train_n0 == 0 or train_n1 == 0:
                     stats["skipped_constant_or_uncalled"] += 1
@@ -320,18 +327,19 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
 
                 test_n0 = 0
                 test_n1 = 0
-                for strain in test_set:
-                    val = calls_map.get(strain)
+                for idx in test_indices:
+                    val = row[idx]
                     if val == 0:
                         test_n0 += 1
                     elif val == 1:
                         test_n1 += 1
-                test_null = len(test_set) - (test_n0 + test_n1)
+                test_null = len(test_indices) - (test_n0 + test_n1)
 
                 feature_id = f"jvcf_C{cluster_id}_S{s_idx}_L{nest_lvl}"
-                for strain in sorted(calls_map):
-                    feat_out.write(f"{strain}\t{feature_id}\t{calls_map[strain]}\n")
-                    stats["emitted_rows"] += 1
+                for idx, val in enumerate(row):
+                    if val != 255:
+                        feat_out.write(f"{all_strains_sorted[idx]}\t{feature_id}\t{val}\n")
+                        stats["emitted_rows"] += 1
 
                 ref_allele_trunc = ref_allele if len(ref_allele) <= 80 else ref_allele[:77] + "..."
                 ann_out.write(
