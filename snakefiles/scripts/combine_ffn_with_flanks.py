@@ -6,8 +6,6 @@ avoiding any modification to ``prokka_runner`` outputs and any Prokka reruns.
 When ``flank_bp == 0``, reads ``.ffn`` directly filtered to ``.faa`` locus tags.
 """
 
-from __future__ import annotations
-
 import os
 import re
 from concurrent.futures import ProcessPoolExecutor

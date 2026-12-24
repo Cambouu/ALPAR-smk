@@ -12,8 +12,6 @@ All site filtering (dropping constant sites and optional ``min_count`` /
 ``min_af`` cutoffs) is computed strictly on the DataSAIL training strains.
 """
 
-from __future__ import annotations
-
 import gzip
 import json
 import re

@@ -10,8 +10,6 @@ Filtering criteria (all evaluated strictly on training strains):
    as make_prg / gramtools' reference sequence (HAPG = 0).
 """
 
-from __future__ import annotations
-
 import heapq
 import re
 from contextlib import suppress
