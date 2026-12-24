@@ -76,7 +76,9 @@ from snakemake.cli import main
 
 faulthandler.enable()
 faulthandler.register(signal.SIGUSR1, all_threads=True)
-faulthandler.dump_traceback_later(180, repeat=True)
+# Periodic dump_traceback_later() walks all thread frames without the GIL and
+# triggers intermittent SIGSEGV (exit -11) in CPython 3.11 under concurrent
+# Snakemake/htcondor2 polling; use SIGUSR1 for on-demand thread dumps instead.
 sys.argv[0] = "snakemake"
 sys.exit(main())
 """

@@ -216,10 +216,10 @@ set-resources:
     htcondor_request_mem_mb: 15258
     container_image: docker.io/cambouu/alpar-smk-gramtools:1.0.0
   gramtools_genotype_chunk:
-    # Observed 22.9 GB peak RSS on ampicillin chunk 0000 (16 concurrent workers, 32 cores);
-    # 48 GB leaves >1.5x headroom for larger ciprofloxacin chunks while allowing 13 concurrent jobs.
-    mem_mb: 48000
-    htcondor_request_mem_mb: 45776
+    # Observed 22.9 GB on ampicillin chunk 0000, 21.6-34.0 GB on ciprofloxacin chunks 0001-0015,
+    # and 45.7 GiB on ciprofloxacin chunk 0000 (16 concurrent workers on 32 cores); 64 GB gives safe headroom.
+    mem_mb: 64000
+    htcondor_request_mem_mb: 61035
     container_image: docker.io/cambouu/alpar-smk-gramtools:1.0.0
   jvcf_to_features:
     mem_mb: 32000
