@@ -206,12 +206,14 @@ set-resources:
     htcondor_request_mem_mb: 15258
     container_image: docker.io/cambouu/alpar-smk-python313:1.0.0
   align_gramtools_clusters:
-    mem_mb: 32000
-    htcondor_request_mem_mb: 30517
+    # Observed 2.49 GB peak RSS on 931 E. coli clusters (32 cores).
+    mem_mb: 16000
+    htcondor_request_mem_mb: 15258
     container_image: docker.io/cambouu/alpar-smk-mafft:1.0.0
   gramtools_build_chunk:
-    mem_mb: 64000
-    htcondor_request_mem_mb: 61035
+    # Observed 3.19 GB peak RSS on 931 E. coli clusters (32 cores).
+    mem_mb: 16000
+    htcondor_request_mem_mb: 15258
     container_image: docker.io/cambouu/alpar-smk-gramtools:1.0.0
   gramtools_genotype_chunk:
     mem_mb: 64000

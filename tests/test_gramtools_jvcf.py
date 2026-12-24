@@ -12,7 +12,11 @@ from tempfile import TemporaryDirectory
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "snakefiles"))
 
-from scripts.gramtools_build_chunk import read_first_msa_record  # noqa: E402
+from scripts.gramtools_build_chunk import (  # noqa: E402
+    compute_right_pad_length,
+    make_deterministic_spacer,
+    read_first_msa_record,
+)
 from scripts.gramtools_genotype_chunk import (  # noqa: E402
     compute_site_hierarchy,
     parse_single_sample_jvcf,
@@ -61,9 +65,17 @@ class GramtoolsStdlibHelpersTest(unittest.TestCase):
                 ">s1_gene1\nacgt---TGCA\n>s2_gene1\nacgtttttgca\n",
                 encoding="utf-8",
             )
-            gene_id, seq = read_first_msa_record(msa)
+            gene_id, seq, msa_len = read_first_msa_record(msa)
             self.assertEqual(gene_id, "s1_gene1")
             self.assertEqual(seq, "ACGTTGCA")
+            self.assertEqual(msa_len, 11)
+            self.assertEqual(compute_right_pad_length(len(seq), msa_len), 32)
+            self.assertEqual(compute_right_pad_length(100, 250), 166)
+            spacer = make_deterministic_spacer("Cluster_1", 40)
+            self.assertEqual(len(spacer), 40)
+            self.assertTrue(set(spacer) <= set("ACGT"))
+            self.assertEqual(spacer, make_deterministic_spacer("Cluster_1", 40))
+            self.assertNotEqual(spacer, make_deterministic_spacer("Cluster_2", 40))
 
     def test_compute_site_hierarchy_and_parse_single_sample_jvcf(self):
         # Mirrors exact gramtools v1.10.0 genotyped.json schema verified in Docker.
@@ -271,9 +283,12 @@ class GramtoolsPipelineScriptsTest(unittest.TestCase):
             root = Path(tmp)
             # Chunk 0000 with:
             #   Site 0 (Cluster_10, pos 20, L0, in CDS): outer bubble 3 branches (0=ATATA, 1=C(T,G)C, 2=GGG)
-            #   Site 1 (Cluster_10, pos 25, L1, nested under Site 0 hapg 1): inner SNP G/T (null on branch 0 & 2)
+            #   Site 1 (Cluster_10, pos 75 > flank_left+cds_len, L1, nested under Site 0 hapg 1):
+            #     inner SNP inside long CDS alt insertion -> inherits in_cds=True from Site 0!
             #   Site 2 (Cluster_10, pos 5,  L0, in left flank): skipped when include_flank_sites=False
             #   Site 3 (Cluster_20, pos 15, L0, in CDS): constant on train (all 0), alt only on test -> dropped!
+            #   Site 4 (Cluster_10, pos 22, L1, nested under flank Site 2):
+            #     spills into CDS coordinate range along flank insertion -> inherits in_cds=False -> dropped!
             build_dir = root / "build" / "0000"
             build_dir.mkdir(parents=True)
             refs_tsv = build_dir / "cluster_refs.tsv"
@@ -298,14 +313,15 @@ class GramtoolsPipelineScriptsTest(unittest.TestCase):
             meta_json.write_text(
                 json.dumps(
                     {
-                        "num_sites": 4,
+                        "num_sites": 5,
                         "lvl1_sites": [0, 2, 3],
-                        "child_map": {"0": {"1": [1]}},
+                        "child_map": {"0": {"1": [1]}, "2": {"1": [4]}},
                         "sites": [
                             {"site_idx": 0, "seg": "Cluster_10", "pos": 20, "ref_allele": "ATATA", "nesting_level": 0, "parent_site": -1, "parent_hapg": -1},
-                            {"site_idx": 1, "seg": "Cluster_10", "pos": 25, "ref_allele": "G", "nesting_level": 1, "parent_site": 0, "parent_hapg": 1},
+                            {"site_idx": 1, "seg": "Cluster_10", "pos": 75, "ref_allele": "G", "nesting_level": 1, "parent_site": 0, "parent_hapg": 1},
                             {"site_idx": 2, "seg": "Cluster_10", "pos": 5, "ref_allele": "A", "nesting_level": 0, "parent_site": -1, "parent_hapg": -1},
                             {"site_idx": 3, "seg": "Cluster_20", "pos": 15, "ref_allele": "C", "nesting_level": 0, "parent_site": -1, "parent_hapg": -1},
+                            {"site_idx": 4, "seg": "Cluster_10", "pos": 22, "ref_allele": "T", "nesting_level": 1, "parent_site": 2, "parent_hapg": 1},
                         ],
                     }
                 ),
@@ -318,12 +334,12 @@ class GramtoolsPipelineScriptsTest(unittest.TestCase):
             with gzip.open(calls_gz, "wt", encoding="utf-8") as gz:
                 gz.write("strain\tsite_idx\thapg\tfilter_pass\tdp\n")
                 rows = [
-                    ("s1", 0, 0, 1, 20), ("s1", 1, -1, 1, 0), ("s1", 2, 0, 1, 20), ("s1", 3, 0, 1, 20),
-                    ("s2", 0, 1, 1, 20), ("s2", 1, 0, 1, 20), ("s2", 2, 1, 1, 20), ("s2", 3, 0, 1, 20),
-                    ("s3", 0, 1, 1, 20), ("s3", 1, 1, 1, 20), ("s3", 2, 1, 1, 20), ("s3", 3, 0, 1, 20),
-                    ("s4", 0, 2, 1, 20), ("s4", 1, -1, 1, 0), ("s4", 2, 0, 1, 20), ("s4", 3, 0, 1, 20),
-                    ("s5", 0, 1, 1, 20), ("s5", 1, 1, 1, 20), ("s5", 2, 1, 1, 20), ("s5", 3, 1, 1, 20),
-                    ("s6", 0, 0, 1, 0),  ("s6", 1, -1, 1, 0), ("s6", 2, 0, 1, 0),  ("s6", 3, -1, 1, 0),
+                    ("s1", 0, 0, 1, 20), ("s1", 1, -1, 1, 0), ("s1", 2, 0, 1, 20), ("s1", 3, 0, 1, 20), ("s1", 4, -1, 1, 0),
+                    ("s2", 0, 1, 1, 20), ("s2", 1, 0, 1, 20), ("s2", 2, 1, 1, 20), ("s2", 3, 0, 1, 20), ("s2", 4, 0, 1, 20),
+                    ("s3", 0, 1, 1, 20), ("s3", 1, 1, 1, 20), ("s3", 2, 1, 1, 20), ("s3", 3, 0, 1, 20), ("s3", 4, 1, 1, 20),
+                    ("s4", 0, 2, 1, 20), ("s4", 1, -1, 1, 0), ("s4", 2, 0, 1, 20), ("s4", 3, 0, 1, 20), ("s4", 4, -1, 1, 0),
+                    ("s5", 0, 1, 1, 20), ("s5", 1, 1, 1, 20), ("s5", 2, 1, 1, 20), ("s5", 3, 1, 1, 20), ("s5", 4, 1, 1, 20),
+                    ("s6", 0, 0, 1, 0),  ("s6", 1, -1, 1, 0), ("s6", 2, 0, 1, 0),  ("s6", 3, -1, 1, 0), ("s6", 4, -1, 1, 0),
                 ]
                 for r in rows:
                     gz.write("\t".join(map(str, r)) + "\n")

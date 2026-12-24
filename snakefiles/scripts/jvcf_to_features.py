@@ -93,6 +93,16 @@ def parse_cluster_number(seg_name: str) -> int:
     return int(match.group(1))
 
 
+def is_top_level_site_in_cds(
+    pos: int, ref_allele: str, flank_left: int, cds_len: int
+) -> bool:
+    """Return True if a 1-based top-level site overlaps the CDS ``(flank_left, flank_left + cds_len]``."""
+    cds_end = flank_left + cds_len
+    if ref_allele:
+        return pos <= cds_end and (pos + len(ref_allele) - 1) > flank_left
+    return flank_left < pos <= cds_end
+
+
 def group_files_by_chunk(
     calls_files: list[Path],
     site_meta_files: list[Path],
@@ -166,6 +176,36 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
                 continue
 
             # Pre-compute site CDS eligibility so we only buffer calls for candidate sites.
+            # Top-level (L0) sites test overlap with the CDS interval directly; nested
+            # sites (L1+) inherit their root L0 ancestor's CDS status because gramtools
+            # measures nested POS along alternate insertions (which may exceed ref_len).
+            site_by_idx = {int(s["site_idx"]): s for s in sites}
+            root_in_cds_cache: dict[int, bool] = {}
+
+            def _site_in_cds(idx: int) -> bool:
+                if idx in root_in_cds_cache:
+                    return root_in_cds_cache[idx]
+                cur = idx
+                visited: set[int] = set()
+                while True:
+                    visited.add(cur)
+                    s_obj = site_by_idx[cur]
+                    p_idx = int(s_obj["parent_site"])
+                    if int(s_obj["nesting_level"]) == 0 or p_idx < 0 or p_idx not in site_by_idx or p_idx in visited:
+                        r_seg = str(s_obj["seg"])
+                        r_gene, _ = cluster_refs.get(r_seg, ("", 0))
+                        f_left, c_len, _ = flank_index.get(r_gene, (0, 10**9, 0))
+                        val = is_top_level_site_in_cds(
+                            int(s_obj["pos"]),
+                            str(s_obj.get("ref_allele", "")),
+                            f_left,
+                            c_len,
+                        )
+                        for v in visited:
+                            root_in_cds_cache[v] = val
+                        return val
+                    cur = p_idx
+
             site_info: dict[int, tuple[int, str, int, bool, int, int, int, str]] = {}
             for site in sites:
                 stats["total_raw_sites"] += 1
@@ -179,8 +219,7 @@ def jvcf_to_features(handler: JvcfToFeaturesHandler) -> None:
                 cluster_id = parse_cluster_number(seg)
 
                 ref_gene_id, _ = cluster_refs.get(seg, ("", 0))
-                flank_left, cds_len, _ = flank_index.get(ref_gene_id, (0, 10**9, 0))
-                in_cds = flank_left < pos <= (flank_left + cds_len)
+                in_cds = _site_in_cds(s_idx)
 
                 if not handler.include_flank_sites and not in_cds:
                     stats["skipped_flank_sites"] += 1

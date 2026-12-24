@@ -7,6 +7,7 @@ Uses pure Python 3 stdlib so it runs cleanly inside the upstream-derived
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import re
 import shutil
@@ -19,8 +20,8 @@ from pathlib import Path
 _PURE_ACGT = re.compile(r"^[ACGT]+$")
 
 
-def read_first_msa_record(msa_path: Path) -> tuple[str, str]:
-    """Return ``(gene_id, ungapped_uppercase_seq)`` of the first MSA entry."""
+def read_first_msa_record(msa_path: Path) -> tuple[str, str, int]:
+    """Return ``(gene_id, ungapped_uppercase_seq, aligned_msa_len)`` of the first MSA entry."""
     header = None
     chunks: list[str] = []
     with msa_path.open("r", encoding="utf-8") as handle:
@@ -36,12 +37,48 @@ def read_first_msa_record(msa_path: Path) -> tuple[str, str]:
                 chunks.append(line)
     if header is None:
         raise ValueError(f"Empty MSA file: {msa_path}")
-    seq = "".join(chunks).replace("-", "").upper()
+    aligned = "".join(chunks).upper()
+    msa_len = len(aligned)
+    seq = aligned.replace("-", "")
     if not seq or not _PURE_ACGT.fullmatch(seq):
         raise ValueError(
             f"First MSA sequence in {msa_path} ({header}) is empty or contains non-ACGT bases."
         )
-    return header, seq
+    return header, seq, msa_len
+
+
+def compute_right_pad_length(
+    ref_len: int, msa_len: int, min_pad: int = 32, extra_margin: int = 16
+) -> int:
+    """Invariant right-tail spacer length guaranteeing SegmentTracker containment.
+
+    In upstream gramtools v1.10.0, ``cov_Graph_Builder`` advances ``cur_pos`` along
+    alternate alleles inside bubbles before resetting at ``end_allele``/``exit_site``.
+    If an alternate allele with nested sites is longer than the remaining reference
+    bases in a contig, ``cur_pos`` overflows into the next contig in ``prg_coords.tsv``,
+    misattributing ``SEG`` and tripping ``SegmentTracker::get_ID``'s
+    ``pos >= min and pos < global_max`` assertion when ``cur_pos`` resets.
+    Appending an invariant right-tail spacer of length ``>= (msa_len - ref_len) + 16``
+    (and at least 32 bp) ensures every path through the MSA PRG stays strictly within
+    its own contig while also preventing reads from bridging adjacent clusters.
+    """
+    return max(min_pad, max(0, msa_len - ref_len) + extra_margin)
+
+
+def make_deterministic_spacer(cluster_name: str, length: int) -> str:
+    """Generate a deterministic, high-complexity ACGT spacer sequence."""
+    bases: list[str] = []
+    counter = 0
+    while len(bases) < length:
+        digest = hashlib.sha256(
+            f"alpar-gramtools-pad:{cluster_name}:{counter}".encode("utf-8")
+        ).digest()
+        for byte in digest:
+            bases.append("ACGT"[byte & 3])
+            if len(bases) == length:
+                break
+        counter += 1
+    return "".join(bases)
 
 
 def _build_custom_prg_worker(args: tuple[str, str, int, int]) -> tuple[str, str]:
@@ -106,7 +143,10 @@ def build_chunk(
         log.info("Empty chunk manifest %s; writing empty sentinel.", manifest)
         ref_fasta.write_text("", encoding="utf-8")
         prgs_bed.write_text("", encoding="utf-8")
-        cluster_refs.write_text("cluster_name\tref_gene_id\tref_len\n", encoding="utf-8")
+        cluster_refs.write_text(
+            "cluster_name\tref_gene_id\tref_len\tmsa_len\tpad_len\n",
+            encoding="utf-8",
+        )
         if gram_dir.exists():
             shutil.rmtree(gram_dir)
         gram_dir.mkdir(parents=True, exist_ok=True)
@@ -123,28 +163,29 @@ def build_chunk(
         threads,
     )
 
-    entries: list[tuple[str, str, str, Path]] = []
+    entries: list[tuple[str, str, str, int, int, Path]] = []
     for filename in clusters:
         msa_path = (alignments_dir / filename).resolve()
         if not msa_path.is_file():
             raise FileNotFoundError(f"Missing aligned cluster MSA: {msa_path}")
         cluster_name = Path(filename).stem
-        ref_gene_id, ref_seq = read_first_msa_record(msa_path)
-        entries.append((cluster_name, ref_gene_id, ref_seq, msa_path))
+        ref_gene_id, ref_seq, msa_len = read_first_msa_record(msa_path)
+        pad_len = compute_right_pad_length(len(ref_seq), msa_len)
+        entries.append((cluster_name, ref_gene_id, ref_seq, msa_len, pad_len, msa_path))
 
     use_default_make_prg = max_nesting == 5 and min_match_length == 7
     temp_prg_dir_obj = None
     try:
         bed_target_paths: dict[str, Path] = {}
         if use_default_make_prg:
-            for cluster_name, _, _, msa_path in entries:
+            for cluster_name, _, _, _, _, msa_path in entries:
                 bed_target_paths[cluster_name] = msa_path
         else:
             temp_prg_dir_obj = tempfile.TemporaryDirectory(prefix="gramtools-prg-")
             tmp_dir = Path(temp_prg_dir_obj.name)
             work = [
                 (str(msa_path), str(tmp_dir / f"{cluster_name}.prg"), max_nesting, min_match_length)
-                for cluster_name, _, _, msa_path in entries
+                for cluster_name, _, _, _, _, msa_path in entries
             ]
             log.info("Pre-building %d custom PRGs with non-default make_prg params.", len(work))
             if threads <= 1:
@@ -161,13 +202,16 @@ def build_chunk(
             prgs_bed.open("w", encoding="utf-8") as bed_out,
             cluster_refs.open("w", encoding="utf-8") as map_out,
         ):
-            map_out.write("cluster_name\tref_gene_id\tref_len\n")
-            for cluster_name, ref_gene_id, ref_seq, _ in entries:
-                ref_out.write(f">{cluster_name}\n{ref_seq}\n")
+            map_out.write("cluster_name\tref_gene_id\tref_len\tmsa_len\tpad_len\n")
+            for cluster_name, ref_gene_id, ref_seq, msa_len, pad_len, _ in entries:
+                spacer = make_deterministic_spacer(cluster_name, pad_len)
+                ref_out.write(f">{cluster_name}\n{ref_seq}{spacer}\n")
                 bed_out.write(
                     f"{cluster_name}\t0\t{len(ref_seq)}\t{bed_target_paths[cluster_name]}\n"
                 )
-                map_out.write(f"{cluster_name}\t{ref_gene_id}\t{len(ref_seq)}\n")
+                map_out.write(
+                    f"{cluster_name}\t{ref_gene_id}\t{len(ref_seq)}\t{msa_len}\t{pad_len}\n"
+                )
 
         cmd = [
             "gramtools",
