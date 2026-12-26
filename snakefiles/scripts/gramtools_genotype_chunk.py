@@ -20,9 +20,11 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -55,9 +57,10 @@ def shred_assembly_to_fastq(
     out_fastq: Path,
     read_length: int = 150,
     read_step: int = 7,
+    qual_char: str = "I",
 ) -> int:
-    """Deterministically tile pure-ACGT assembly segments into Q40 FASTQ reads."""
-    qual = "I" * read_length
+    """Deterministically tile pure-ACGT assembly segments into uniform-quality FASTQ reads."""
+    qual = qual_char * read_length
     n_reads = 0
     contigs = read_assembly_contigs(assembly_fasta)
     with out_fastq.open("w", encoding="utf-8") as out:
@@ -217,6 +220,75 @@ def select_batch_strains(
     return [strain for idx, strain in enumerate(strains) if idx % num_batches == batch_index]
 
 
+def is_gramtools_low_cov_loop_risk(read_stats: dict) -> bool:
+    """Detect upstream gramtools v1.10.0's find_minimum_non_error_cov infinite loop.
+
+    In libgramtools LevelGenotyper::make_l_stats / find_minimum_non_error_cov,
+    when 0 < mean_cov <= mean_pb_error (e.g. a tiny plasmid-only assembly with
+    1 mapped read across ~33k top-level sites under Q40 error_rate=1e-4),
+    PoissonLogPmf(k) <= k * log(mean_pb_error) holds for every k >= 1, entering
+    an unbounded while(++min_count) loop that memoises every k in std::map until OOM.
+    """
+    read_depth = read_stats.get("Read_depth", {})
+    quality = read_stats.get("Quality", {})
+    mean_cov = float(read_depth.get("Mean", 0.0))
+    err_rate = float(quality.get("Error_rate_mean", 0.0))
+    if mean_cov <= 0.0 or err_rate <= 0.0:
+        return False
+    return mean_cov <= (5.0 * err_rate)
+
+
+def _run_gramtools_genotype_watched(
+    cmd: list[str],
+    geno_dir: Path,
+    work_path: Path,
+    check_low_cov_loop: bool,
+) -> tuple[int, str, str, dict | None]:
+    """Run gramtools genotype, aborting early if read_stats.json signals the low-cov loop."""
+    stdout_path = work_path / "gram.stdout"
+    stderr_path = work_path / "gram.stderr"
+    stats_path = geno_dir / "read_stats.json"
+    stats_checked = False
+    triggered_stats: dict | None = None
+
+    with (
+        stdout_path.open("w", encoding="utf-8") as out_fh,
+        stderr_path.open("w", encoding="utf-8") as err_fh,
+    ):
+        proc = subprocess.Popen(
+            cmd, stdout=out_fh, stderr=err_fh, start_new_session=True
+        )
+        try:
+            while proc.poll() is None:
+                if check_low_cov_loop and not stats_checked and stats_path.is_file():
+                    try:
+                        parsed = json.loads(stats_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        parsed = None
+                    if isinstance(parsed, dict) and "Read_depth" in parsed and "Quality" in parsed:
+                        stats_checked = True
+                        if is_gramtools_low_cov_loop_risk(parsed):
+                            triggered_stats = parsed
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            proc.wait()
+                            break
+                time.sleep(1.0)
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+
+    stdout_txt = stdout_path.read_text(encoding="utf-8", errors="replace")
+    stderr_txt = stderr_path.read_text(encoding="utf-8", errors="replace")
+    return proc.returncode or 0, stdout_txt, stderr_txt, triggered_stats
+
+
 def genotype_one_strain(
     strain: str,
     sample_store: Path,
@@ -232,13 +304,15 @@ def genotype_one_strain(
     if not assembly.exists():
         raise FileNotFoundError(f"Assembly not found for strain {strain}: {assembly}")
 
+    log = logging.getLogger("gramtools_genotype_chunk")
+
     with tempfile.TemporaryDirectory(prefix=f"gt_{strain[:12]}_", dir=str(tmp_root)) as work:
         work_path = Path(work)
         reads_fq = work_path / f"{strain}.fq"
         geno_dir = work_path / "geno"
 
         n_reads = shred_assembly_to_fastq(
-            assembly, reads_fq, read_length=read_length, read_step=read_step
+            assembly, reads_fq, read_length=read_length, read_step=read_step, qual_char="I"
         )
         if n_reads == 0:
             raise ValueError(f"Zero reads generated from assembly {assembly} (read_length={read_length})")
@@ -262,11 +336,32 @@ def genotype_one_strain(
             "--max_threads",
             str(threads_per_sample),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
+        rc, stdout_txt, stderr_txt, triggered_stats = _run_gramtools_genotype_watched(
+            cmd, geno_dir, work_path, check_low_cov_loop=True
+        )
+        if triggered_stats is not None:
+            mean_cov = triggered_stats.get("Read_depth", {}).get("Mean")
+            err_rate = triggered_stats.get("Quality", {}).get("Error_rate_mean")
+            log.warning(
+                "Strain %s hit upstream gramtools low-coverage loop condition "
+                "(mean_cov=%s, err_rate=%s); retrying with Phred 93 reads.",
+                strain,
+                mean_cov,
+                err_rate,
+            )
+            if geno_dir.exists():
+                shutil.rmtree(geno_dir)
+            shred_assembly_to_fastq(
+                assembly, reads_fq, read_length=read_length, read_step=read_step, qual_char="~"
+            )
+            rc, stdout_txt, stderr_txt, _ = _run_gramtools_genotype_watched(
+                cmd, geno_dir, work_path, check_low_cov_loop=False
+            )
+
+        if rc != 0:
             raise RuntimeError(
-                f"gramtools genotype failed for {strain} (exit {result.returncode}):\n"
-                f"STDOUT:\n{result.stdout[-1500:]}\nSTDERR:\n{result.stderr[-1500:]}"
+                f"gramtools genotype failed for {strain} (exit {rc}):\n"
+                f"STDOUT:\n{stdout_txt[-1500:]}\nSTDERR:\n{stderr_txt[-1500:]}"
             )
 
         jvcf_path = geno_dir / "genotype" / "genotyped.json"

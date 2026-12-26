@@ -19,6 +19,7 @@ from scripts.gramtools_build_chunk import (  # noqa: E402
 )
 from scripts.gramtools_genotype_chunk import (  # noqa: E402
     compute_site_hierarchy,
+    is_gramtools_low_cov_loop_risk,
     parse_single_sample_jvcf,
     select_batch_strains,
     shred_assembly_to_fastq,
@@ -146,6 +147,32 @@ class GramtoolsStdlibHelpersTest(unittest.TestCase):
             b1 = select_batch_strains(train, test, 1, 2)
             self.assertEqual(set(b0) & set(b1), set())
             self.assertEqual(sorted(b0 + b1), ["s1", "s2", "s3", "s4", "s5"])
+
+    def test_low_cov_loop_risk_detector(self):
+        # Zero coverage -> safe (gramtools exits early without looping).
+        self.assertFalse(
+            is_gramtools_low_cov_loop_risk(
+                {"Read_depth": {"Mean": 0.0}, "Quality": {"Error_rate_mean": 1e-4}}
+            )
+        )
+        # Normal ~20x coverage -> safe.
+        self.assertFalse(
+            is_gramtools_low_cov_loop_risk(
+                {"Read_depth": {"Mean": 18.5}, "Quality": {"Error_rate_mean": 1e-4}}
+            )
+        )
+        # Tiny plasmid with 1 mapped read across ~33k sites under Q40 -> loop risk!
+        self.assertTrue(
+            is_gramtools_low_cov_loop_risk(
+                {"Read_depth": {"Mean": 3.0e-5}, "Quality": {"Error_rate_mean": 1e-4}}
+            )
+        )
+        # Same tiny plasmid retried with Phred 93 (err_rate=5e-10) -> safe!
+        self.assertFalse(
+            is_gramtools_low_cov_loop_risk(
+                {"Read_depth": {"Mean": 3.0e-5}, "Quality": {"Error_rate_mean": 5.01e-10}}
+            )
+        )
 
 
 class GramtoolsPipelineScriptsTest(unittest.TestCase):
